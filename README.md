@@ -48,7 +48,7 @@ files are referenced in place, never duplicated.
 
 ## Prerequisites
 
-- Python 3.12
+- Python 3.11–3.14 (3.12 recommended)
 - Node.js 20+ (for the React front-end; `install.bat` builds it)
 - An NVIDIA GPU with CUDA (12.8 recommended; 12.6 and 12.4 also work —
   RTX 50-series requires 12.8)
@@ -59,10 +59,12 @@ files are referenced in place, never duplicated.
 
 ### Windows
 
-Run `install.bat` once. It checks for Python 3.12, then asks for the CUDA
-version (12.8 / 12.6 / 12.4) and whether to add GGUF support
-(`llama-cpp-python`, for `.gguf` models). It creates the `venv` and installs
-everything. Then run `run.bat` to launch — and for every launch after.
+Run `install.bat` once. It picks a supported Python (3.11–3.14, preferring
+3.12), auto-detects the best CUDA build for your GPU — the highest stable
+torch build at or below your driver's CUDA version, with a manual override
+offered — and asks whether to add GGUF support (`llama-cpp-python`, for
+`.gguf` models). It creates the `venv` and installs everything. Then run
+`run.bat` to launch — and for every launch after.
 
 ### Linux
 
