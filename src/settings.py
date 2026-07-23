@@ -97,6 +97,10 @@ _FACTORY_DEFAULTS = {
     # Deploy target. Empty = unset; each dataset mirrors into
     # ``<deploy_dir>/<dataset_name>/``.
     "deploy_dir": "",
+    # Folder holding the ffmpeg/ffprobe binaries. Empty = look them up in the
+    # PATH. Video aliases (see src.clips) need both: ffprobe reads a source's
+    # timing, ffmpeg renders the trimmed segment at deploy.
+    "ffmpeg_dir": "",
     # Folder of watermark YOLO ``.pt`` weights (see src.watermark_detect).
     # Defaults to app models/; the selected filename is a Lab pref, not here.
     "watermark_models_dir": str(MODELS_DIR),
@@ -389,6 +393,16 @@ def get_deploy_dir() -> Path | None:
     """
     raw = str(load_settings().get("deploy_dir", "")).strip()
     return Path(raw) if raw else None
+
+
+def get_ffmpeg_dir() -> str:
+    """Return the folder holding ffmpeg/ffprobe, or "" to use the PATH.
+
+    Read by :func:`src.clips.binary`, which falls back to a ``PATH`` lookup
+    when this is empty — the usual case on a machine with a system-wide
+    install.
+    """
+    return str(load_settings().get("ffmpeg_dir", "")).strip()
 
 
 def get_hf_token() -> str:

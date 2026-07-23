@@ -1,0 +1,220 @@
+"""Tests for the video-alias engine (:mod:`src.clips`).
+
+Pure functions only: frame math, identity, deploy sizing and the ffmpeg
+command. Nothing here spawns a process, so the suite passes on a machine
+without ffmpeg installed.
+"""
+
+import pytest
+
+from src import clips
+
+
+class TestFrameGrid:
+    """Valid frame counts and the snapping every edit goes through."""
+
+    @pytest.mark.parametrize(
+        "count,mod,expected",
+        [
+            (80, 4, 81),
+            (81, 4, 81),
+            (83, 4, 81),
+            (84, 4, 85),
+            (100, 8, 97),
+            (7, 1, 7),
+            (0, 4, 1),
+            (-5, 4, 1),
+        ],
+    )
+    def test_valid_frames_snaps_to_the_rule(self, count, mod, expected):
+        """A count lands on the nearest ``mod * n + 1``, never below 1."""
+        assert clips.valid_frames(count, mod) == expected
+
+    def test_valid_counts_are_unbounded(self):
+        """A two-hour segment is as legal as a one-second one."""
+        assert clips.valid_frames(115_200, 4) == 115_201
+
+    def test_snap_moves_the_out_point_by_default(self):
+        """Dragging the in point keeps it and re-places the out point."""
+        span = clips.snap_range(2.0, 7.0, 16.0, 4)
+
+        assert span["start"] == 2.0
+        assert clips.frames_between(span["start"], span["end"], 16.0) == 81
+
+    def test_snap_can_hold_the_out_point_instead(self):
+        """Dragging the out point keeps it and re-places the in point."""
+        span = clips.snap_range(2.0, 7.0, 16.0, 4, anchor="start")
+
+        assert span["end"] == 7.0
+        assert clips.frames_between(span["start"], span["end"], 16.0) == 81
+
+    def test_snap_never_spills_past_the_source(self):
+        """A segment at the tail shrinks by one step instead of overflowing."""
+        span = clips.snap_range(9.0, 10.5, 16.0, 4, duration=10.0)
+
+        assert span["end"] <= 10.0
+        frames = clips.frames_between(span["start"], span["end"], 16.0)
+        assert (frames - 1) % 4 == 0
+
+    def test_snap_clamps_a_negative_in_point(self):
+        """A drag past the start of the video stops at zero."""
+        span = clips.snap_range(-3.0, 4.0, 16.0, 4, anchor="start")
+
+        assert span["start"] >= 0.0
+
+    @pytest.mark.parametrize(
+        "frames,fps,expected",
+        [(33, 16, True), (81, 16, True), (40, 16, False), (97, 24, True)],
+    )
+    def test_whole_second_indicator(self, frames, fps, expected):
+        """The counter is green only on ``fps * n + 1``."""
+        assert clips.is_whole_second(frames, fps) is expected
+
+
+class TestProfiles:
+    """The Wan / LTX / custom presets and the fps chips beside them."""
+
+    def test_wan_and_ltx_carry_their_rule(self):
+        """The frame rule is 4n+1 at 16 fps, 8n+1 at 24 fps."""
+        assert clips.profile("wan")["fps"] == 16.0
+        assert clips.frame_mod("wan") == 4
+        assert clips.profile("ltx")["fps"] == 24.0
+        assert clips.frame_mod("ltx") == 8
+
+    def test_an_unknown_mode_falls_back_to_wan(self):
+        """A bogus profile never leaves the caller without a grid."""
+        assert clips.normalize_mode("nope") == "wan"
+        assert clips.frame_mod(None) == 4
+
+    def test_decimations_are_the_integer_divisors(self):
+        """30 fps decimates cleanly to 15, 10, 6 and 5."""
+        rates = [fps for fps, _ in clips.decimations(30)]
+
+        assert rates == [30.0, 15.0, 10.0, 6.0, 5.0]
+
+    def test_resample_kind_flags_the_three_cases(self):
+        """A clean divisor, an uneven rate and an upsample are told apart."""
+        assert clips.resample_kind(30, 15) == "exact"
+        assert clips.resample_kind(30, 24) == "resample"
+        assert clips.resample_kind(15, 24) == "upsample"
+
+    def test_fps_is_clamped_and_rounded(self):
+        """An unusable fps falls back rather than breaking the frame grid."""
+        assert clips.normalize_fps("nope", 16.0) == 16.0
+        assert clips.normalize_fps(0) == 16.0
+        assert clips.normalize_fps(23.976) == 23.976
+
+
+class TestIdentity:
+    """The synthetic hash a clip is keyed by."""
+
+    SPEC = {
+        "rng": {"start": 1.0, "end": 6.0},
+        "rect": {"x": 0.0, "y": 0.0, "w": 100.0, "h": 100.0},
+    }
+
+    def _sha(self, **overrides):
+        """Return the hash of the reference clip with fields overridden."""
+        spec = {**self.SPEC, "fps": 16.0, "mute": False, **overrides}
+        return clips.clip_sha256(
+            "parent", spec["rng"], spec["rect"], spec["fps"], spec["mute"]
+        )
+
+    def test_identical_segments_share_a_hash(self):
+        """Two identical clips of one video are the same media."""
+        assert self._sha() == self._sha()
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("rng", {"start": 1.5, "end": 6.5}),
+            ("rect", {"x": 5.0, "y": 0.0, "w": 90.0, "h": 100.0}),
+            ("fps", 24.0),
+            ("mute", True),
+        ],
+    )
+    def test_every_rendered_property_changes_the_hash(self, field, value):
+        """Trim, crop, fps and audio all invalidate the deployed file."""
+        assert self._sha(**{field: value}) != self._sha()
+
+
+class TestDeploySize:
+    """The dimensions a segment is rendered at."""
+
+    def test_the_short_side_is_scaled_and_both_sides_are_even(self):
+        """h264 in 4:2:0 refuses odd dimensions."""
+        assert clips.deploy_size(1920, 1080, 480) == (852, 480)
+        assert clips.deploy_size(1080, 1920, 480) == (480, 852)
+
+    def test_a_zero_resolution_keeps_the_source_size(self):
+        """ "Do not resize" still evens the dimensions."""
+        assert clips.deploy_size(853, 481, 0) == (852, 480)
+
+
+class TestRenderArgv:
+    """The ffmpeg command a deploy runs for one clip."""
+
+    SPEC = {
+        "range": {"start": 12.0, "end": 17.0625},
+        "rect": {"x": 0.0, "y": 0.0, "w": 50.0, "h": 100.0},
+        "fps": 16.0,
+        "mute": False,
+        "short_side": 480,
+    }
+
+    def _argv(self, **overrides):
+        """Return the command for the reference spec, fields overridden."""
+        return clips.render_argv(
+            "src.mp4", "out.mp4", {**self.SPEC, **overrides}, (1920, 1080)
+        )
+
+    def test_the_segment_is_cut_by_the_trim_filter(self):
+        """Input seeking is only a pre-roll; the exact cut is a filter."""
+        argv = self._argv()
+        filters = argv[argv.index("-vf") + 1]
+
+        assert argv[argv.index("-ss") + 1] == "7.000"
+        assert filters.startswith("trim=start=12.000:")
+        assert "-copyts" in argv
+
+    def test_the_frame_count_is_capped_to_the_snapped_value(self):
+        """A rounding wobble can never produce an invalid sample."""
+        argv = self._argv()
+
+        assert argv[argv.index("-frames:v") + 1] == "81"
+
+    def test_the_crop_and_the_scale_are_in_source_pixels(self):
+        """The rectangle is resolved against the source, then scaled."""
+        filters = self._argv()[self._argv().index("-vf") + 1]
+
+        assert "crop=960:1080:0:0" in filters
+        assert "fps=16.0" in filters
+        assert "scale=480:540" in filters
+
+    def test_muting_drops_the_audio_stream(self):
+        """A muted clip carries -an and no audio encoder."""
+        argv = self._argv(mute=True)
+
+        assert "-an" in argv
+        assert "-c:a" not in argv
+
+
+class TestBinaryLookup:
+    """Where ffmpeg is looked up."""
+
+    def test_the_configured_folder_wins_over_the_path(
+        self, tmp_path, monkeypatch
+    ):
+        """A machine can be pointed at a specific build from Settings."""
+        chosen = tmp_path / "ffmpeg.exe"
+        chosen.write_text("", encoding="utf-8")
+        monkeypatch.setattr(clips, "ffmpeg_dir", lambda: str(tmp_path))
+
+        assert clips.binary("ffmpeg") == str(chosen)
+
+    def test_an_empty_setting_falls_back_to_the_path(self, monkeypatch):
+        """The usual case: a system-wide install, found or not."""
+        monkeypatch.setattr(clips, "ffmpeg_dir", lambda: "")
+        monkeypatch.setattr(clips.shutil, "which", lambda name: f"/bin/{name}")
+
+        assert clips.binary("ffprobe") == "/bin/ffprobe"

@@ -11,6 +11,7 @@ import { LibraryMediaCard } from "../components/molecules/LibraryMediaCard";
 import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
 import { WD14Panel } from "../components/organisms/WD14Panel";
 import { useToggleFavorite } from "../api/hooks";
+import { MEDIA_TYPES } from "../lib/mediaTypes";
 
 const PAGE = 60;
 
@@ -33,9 +34,8 @@ export function MediaView() {
   );
 
   // Filters, sort and page survive a refresh, so they live in the store.
-  const { include, exclude, match, favOnly, sort, page } = useUiStore(
-    (state) => state.mediaView,
-  );
+  const { include, exclude, match, favOnly, sort, page, mediaType } =
+    useUiStore((state) => state.mediaView);
   const setMediaView = useUiStore((state) => state.setMediaView);
   // Changing a filter re-slices the whole set, so the current page number no
   // longer means anything: every filter setter rewinds to the first page.
@@ -46,6 +46,8 @@ export function MediaView() {
   const setMatch = (next: string) => setMediaView({ match: next, page: 1 });
   const setFavOnly = (next: boolean) => setMediaView({ favOnly: next, page: 1 });
   const setSort = (next: string) => setMediaView({ sort: next, page: 1 });
+  const setMediaType = (next: string) =>
+    setMediaView({ mediaType: next, page: 1 });
   const setPage = (next: number) => setMediaView({ page: next });
   const [wdOpen, setWdOpen] = useState(false);
   // Focus lives in the store, not here: the Quality report's "Open in
@@ -62,6 +64,7 @@ export function MediaView() {
     favorites_only: favOnly,
     sort,
     quality_metric: qualityMetric,
+    media_type: mediaType,
   };
   const grid = useLibraryGrid(filters);
   const total = grid.data?.total ?? 0;
@@ -121,6 +124,17 @@ export function MediaView() {
             style={selectStyle}
           >
             {SORTS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={mediaType}
+            onChange={(event) => setMediaType(event.target.value)}
+            style={selectStyle}
+          >
+            {MEDIA_TYPES.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>

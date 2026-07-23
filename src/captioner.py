@@ -707,11 +707,41 @@ def _compose_video_prompt(
     return preamble + body
 
 
-def _sample_video_frames(video_path: str, fps: float, max_seconds: float):
-    """Sample frames at ``fps`` over the first ``max_seconds`` of the clip.
+def _segment_bounds(segment, total: int, src_fps, max_seconds: float):
+    """Return the ``(first, last, span)`` frame window to sample inside.
+
+    Without a ``segment`` this is the first ``max_seconds`` of the file, which
+    is what a plain video has always been captioned on. With one — a video
+    alias (see :mod:`src.clips`) — it is the alias's own in/out points: the
+    sample *is* the segment, so describing the whole take would caption
+    footage the trainer never sees.
+    """
+    duration = (total / src_fps) if src_fps and src_fps > 0 else None
+    if not segment or not src_fps or src_fps <= 0:
+        span = min(duration, max_seconds) if duration else max_seconds
+        last = (
+            min(total - 1, int(span * src_fps))
+            if (duration and src_fps)
+            else total - 1
+        )
+        return 0, last, span
+    start = max(0.0, float(segment["range"]["start"]))
+    span = min(float(segment["range"]["end"]) - start, max_seconds)
+    first = min(total - 1, max(0, int(round(start * src_fps))))
+    last = min(total - 1, max(first, int(round((start + span) * src_fps))))
+    return first, last, span
+
+
+def _sample_video_frames(
+    video_path: str, fps: float, max_seconds: float, segment=None
+):
+    """Sample frames at ``fps`` over a window of the clip.
 
     Count = ``fps * seconds + 1`` (t=0 included), bounded by the clip's frames.
-    Returns ``(frames, timestamps, metadata)`` — ``frames`` PIL images in
+    The window is the first ``max_seconds`` of the file, or — for a video
+    alias — the segment ``segment`` describes, its rectangle cropped out of
+    every frame so the model is shown exactly the pixels that will be trained
+    on. Returns ``(frames, timestamps, metadata)`` — ``frames`` PIL images in
     chronological order, ``timestamps`` their seconds, ``metadata`` a dict
     (``total``/``src_fps``/``indices``/``width``/``height``/``duration``) the
     native path uses to rebuild the trained timestamps. All empty when
@@ -727,25 +757,23 @@ def _sample_video_frames(video_path: str, fps: float, max_seconds: float):
         return [], [], {}
 
     duration = (total / src_fps) if src_fps and src_fps > 0 else None
-    span = min(duration, max_seconds) if duration else max_seconds
-
-    count = min(estimate_video_frames(fps, span), total)
-
-    last_index = (
-        min(total - 1, int(span * src_fps))
-        if (duration and src_fps)
-        else total - 1
+    first_index, last_index, span = _segment_bounds(
+        segment, total, src_fps, max_seconds
     )
+    count = min(estimate_video_frames(fps, span), last_index - first_index + 1)
     wanted = [
-        int(round(i)) for i in torch.linspace(0, last_index, count).tolist()
+        int(round(i))
+        for i in torch.linspace(first_index, last_index, count).tolist()
     ]
 
     def _timestamp(idx: int) -> float:
-        # Real time of this frame. With unknown source FPS, fall back to a
-        # linear estimate across `span` so label spacing stays meaningful.
+        # Real time of this frame, counted from the start of the *window* so a
+        # segment's labels read 0, 1, 2… like a standalone clip's would. With
+        # unknown source FPS, fall back to a linear estimate across `span`.
         if src_fps and src_fps > 0:
-            return idx / src_fps
-        return span * (idx / last_index) if last_index > 0 else 0.0
+            return (idx - first_index) / src_fps
+        reach = last_index - first_index
+        return span * ((idx - first_index) / reach) if reach > 0 else 0.0
 
     frames, timestamps, indices, seen = [], [], [], set()
     for idx in wanted:
@@ -755,9 +783,8 @@ def _sample_video_frames(video_path: str, fps: float, max_seconds: float):
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
         ret, frame = cap.read()
         if ret:
-            frames.append(
-                Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            )
+            image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            frames.append(_crop_to_segment(image, segment))
             timestamps.append(_timestamp(idx))
             indices.append(idx)
     cap.release()
@@ -771,17 +798,31 @@ def _sample_video_frames(video_path: str, fps: float, max_seconds: float):
         "indices": indices,
         "width": width,
         "height": height,
-        "duration": duration,
+        "duration": span if segment else duration,
     }
     return frames, timestamps, metadata
 
 
-def _sampled_resized(video_path: str):
+def _crop_to_segment(image, segment):
+    """Return a frame cropped to a video alias's rectangle (or unchanged)."""
+    if not segment or not segment.get("rect"):
+        return image
+    # pylint: disable=import-outside-toplevel  # Avoids an import cycle.
+    from src import crops
+
+    left, top, right, bottom = crops.pixel_rect(
+        image.width, image.height, segment["rect"]
+    )
+    return image.crop((left, top, right, bottom))
+
+
+def _sampled_resized(video_path: str, segment=None):
     """Sample then resize the clip's frames, or raise when none can be read."""
     frames, timestamps, metadata = _sample_video_frames(
         video_path,
         get_video_fps(),
         get_video_max_seconds(),
+        segment,
     )
     if not frames:
         raise CaptionError("could not read any frame from the video.")
@@ -796,12 +837,18 @@ def generate_captions_for_video(
     temperature: float,
     seed: int,
     think_mode: str = "auto",
+    segment=None,
 ) -> str:
     """Caption a video, using native video input where the model supports it.
 
     The UI ``prompt`` is ignored: videos use the dedicated, editable video
     prompt from Settings (the framing preamble and timing hint are added
     automatically).
+
+    ``segment`` captions a *video alias* instead of the whole file (see
+    :func:`src.sqlite_store.clips.clip_spec`): frames are sampled inside its
+    in/out points and cropped to its rectangle, so the caption describes the
+    sample the trainer will actually be given.
 
     Raises
     ------
@@ -816,14 +863,14 @@ def generate_captions_for_video(
     try:
         if fmt == "transformers" and family in _NATIVE_VIDEO_FAMILIES:
             return _caption_video_native(
-                video_path, body, temperature, seed, think_mode
+                video_path, body, temperature, seed, think_mode, segment
             )
         if fmt in {"transformers", "gguf-vision"}:
             return _caption_video_frames(
-                video_path, body, temperature, seed, think_mode
+                video_path, body, temperature, seed, think_mode, segment
             )
         return _caption_video_per_frame(
-            video_path, body, temperature, seed, think_mode
+            video_path, body, temperature, seed, think_mode, segment
         )
     except CaptionError:
         raise
@@ -841,9 +888,10 @@ def _caption_video_native(
     temperature: float,
     seed: int,
     think_mode: str,
+    segment=None,
 ) -> str:
     """Caption a clip as a native video (the processor adds the timestamps)."""
-    frames, timestamps, metadata = _sampled_resized(video_path)
+    frames, timestamps, metadata = _sampled_resized(video_path, segment)
     prompt = _compose_video_prompt("native", len(frames), timestamps, body)
 
     video = np.stack([np.asarray(f) for f in frames])
@@ -872,9 +920,10 @@ def _caption_video_frames(
     temperature: float,
     seed: int,
     think_mode: str,
+    segment=None,
 ) -> str:
     """Caption a clip as still frames (Gemma 3/3n transformers or GGUF)."""
-    frames, timestamps, _ = _sampled_resized(video_path)
+    frames, timestamps, _ = _sampled_resized(video_path, segment)
     prompt = _compose_video_prompt("frames", len(frames), timestamps, body)
     if loader.current_format == "gguf-vision":
         return _caption_video_gguf(
@@ -891,6 +940,7 @@ def _caption_video_per_frame(
     temperature: float,
     seed: int,
     think_mode: str,
+    segment=None,
 ) -> str:
     """Caption each sampled frame independently, prefixed with its time.
 
@@ -901,7 +951,7 @@ def _caption_video_per_frame(
     CaptionError
         If the video cannot be read or a frame fails to caption.
     """
-    frames, timestamps, _ = _sampled_resized(video_path)
+    frames, timestamps, _ = _sampled_resized(video_path, segment)
     captions = []
     for frame, seconds in zip(frames, timestamps):
         caption = generate_caption(frame, body, temperature, seed, think_mode)

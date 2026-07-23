@@ -988,3 +988,70 @@ class TestBulkVariableLimit:
         assert store.media_hashes(ids)[real_id] == (None, None)
         assert real_id in store.media_index_info(ids)
         assert store.media_embeddings("m", ids) == {}
+
+
+class TestMediaTypeFilter:
+    """Tests for the Medias/Datasets grids' image-vs-video filter."""
+
+    @staticmethod
+    def _mixed(tmp_path):
+        """Ingest one image and one video; return ``(image_id, video_id)``."""
+        return (
+            _media(tmp_path, "a.png", b"pic"),
+            _media(tmp_path, "b.mp4", b"clip"),
+        )
+
+    def test_library_page_keeps_only_the_wanted_type(self, store_db, tmp_path):
+        """The library listing filters images and videos apart."""
+        image, video = self._mixed(tmp_path)
+        page = store.library_media_page(
+            None,
+            "any",
+            store.SORT_DATE_DESC,
+            0,
+            50,
+            media_type=store.MEDIA_TYPE_IMAGE,
+        )
+        assert [row["id"] for row in page] == [image]
+        page = store.library_media_page(
+            None,
+            "any",
+            store.SORT_DATE_DESC,
+            0,
+            50,
+            media_type=store.MEDIA_TYPE_VIDEO,
+        )
+        assert [row["id"] for row in page] == [video]
+
+    def test_library_count_matches_the_filtered_page(self, store_db, tmp_path):
+        """The pager count applies the same filter as the page."""
+        self._mixed(tmp_path)
+        assert store.count_library_media() == 2
+        assert (
+            store.count_library_media(media_type=store.MEDIA_TYPE_IMAGE) == 1
+        )
+        assert (
+            store.count_library_media(media_type=store.MEDIA_TYPE_VIDEO) == 1
+        )
+
+    def test_any_type_is_a_no_op(self, store_db, tmp_path):
+        """The "all" value adds no constraint."""
+        self._mixed(tmp_path)
+        assert store.count_library_media(media_type=store.MEDIA_TYPE_ANY) == 2
+
+    def test_dataset_listing_filters_by_type(self, store_db, tmp_path):
+        """A dataset's own grid filters images and videos apart too."""
+        image, video = self._mixed(tmp_path)
+        dataset_id = store.create_dataset("mixed")
+        store.add_media_ids_to_dataset(dataset_id, [image, video])
+        assert store.count_media_in_dataset(dataset_id) == 2
+        assert (
+            store.count_media_in_dataset(
+                dataset_id, media_type=store.MEDIA_TYPE_VIDEO
+            )
+            == 1
+        )
+        page = store.media_in_dataset_page(
+            dataset_id, 0, 50, media_type=store.MEDIA_TYPE_IMAGE
+        )
+        assert [row["id"] for row in page] == [image]

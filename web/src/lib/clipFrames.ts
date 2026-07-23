@@ -1,0 +1,261 @@
+/**
+ * Frame math of the video-alias editor — the front mirror of `src.clips`.
+ *
+ * A video training sample is only valid at certain frame counts (`4n+1` for
+ * Wan, `8n+1` for LTX), counted against a *target* fps that is usually not
+ * the source fps. Every interaction in the editor — dragging a handle, typing
+ * a timecode, stepping the frame counter, changing the target rate — goes
+ * through `snapRange` so the segment can never leave that grid, and the
+ * backend re-snaps identically on save. Keep the two in step: the rules here
+ * are the same arithmetic as `src/clips.py`, not an approximation of it.
+ *
+ * Timecodes are `h:mm:ss.ff` where `ff` counts *target* frames, not
+ * hundredths: at 16 fps the frame after `0:00:01.15` is `0:00:02.00`.
+ */
+
+import type { ClipRange } from "../api/types";
+
+/** Shortest segment, in seconds (mirrors src.clips.MIN_DURATION). */
+export const MIN_DURATION = 0.04;
+
+const clamp = (value: number, lo: number, hi: number) =>
+  Math.max(lo, Math.min(hi, value));
+
+/** Round to milliseconds, the precision a range is stored at. */
+const ms = (value: number) => Math.round(value * 1000) / 1000;
+
+/** The valid frame count nearest to `count` for a `mod * n + 1` rule. */
+export function validFrames(count: number, mod: number): number {
+  const step = Math.max(1, Math.round(mod));
+  const steps = Math.max(0, Math.round((count - 1) / step));
+  return steps * step + 1;
+}
+
+/** How many target-fps frames a time range spans (at least one). */
+export function framesBetween(
+  start: number,
+  end: number,
+  fps: number,
+): number {
+  return Math.max(1, Math.round((end - start) * fps));
+}
+
+/** The seconds a frame count occupies at a target fps. */
+export function durationFor(frames: number, fps: number): number {
+  return Math.max(1, frames) / fps;
+}
+
+/** The largest valid frame count fitting in `span` seconds. */
+function fitFrames(span: number, fps: number, mod: number): number {
+  const step = Math.max(1, Math.round(mod));
+  const steps = Math.floor((span * fps - 1) / step);
+  return Math.max(0, steps) * step + 1;
+}
+
+/**
+ * Whether a frame count lands on a whole number of seconds plus one.
+ *
+ * The editor paints the counter green on `fps * n + 1` and red otherwise.
+ * Purely informational: an off-second count is still valid as long as it sits
+ * on the `mod` grid.
+ */
+export function isWholeSecond(frames: number, fps: number): boolean {
+  const rate = Math.round(fps);
+  return rate > 0 && (frames - 1) % rate === 0;
+}
+
+/**
+ * Snap a range onto the valid frame grid, holding one bound fixed.
+ *
+ * `anchor` names the bound that is allowed to *move*: dragging the IN handle
+ * passes `"end"` (the out point follows), dragging the OUT handle passes
+ * `"start"`. The bound the user has hold of never jumps under the cursor.
+ */
+export function snapRange(
+  start: number,
+  end: number,
+  fps: number,
+  mod: number,
+  anchor: "start" | "end" = "end",
+  duration?: number,
+): ClipRange {
+  const limit = duration && duration > 0 ? duration : null;
+  let begin = Math.max(0, Math.min(start, end));
+  let finish = Math.max(begin + MIN_DURATION, Math.max(start, end));
+  if (limit != null) {
+    begin = Math.min(begin, Math.max(0, limit - MIN_DURATION));
+    finish = Math.min(finish, limit);
+  }
+  let frames = validFrames(framesBetween(begin, finish, fps), mod);
+  if (anchor === "start") {
+    begin = finish - durationFor(frames, fps);
+    if (begin < 0) {
+      frames = fitFrames(finish, fps, mod);
+      begin = Math.max(0, finish - durationFor(frames, fps));
+    }
+  } else {
+    finish = begin + durationFor(frames, fps);
+    if (limit != null && finish > limit) {
+      frames = fitFrames(limit - begin, fps, mod);
+      finish = begin + durationFor(frames, fps);
+    }
+  }
+  return { start: ms(Math.max(0, begin)), end: ms(finish) };
+}
+
+/**
+ * Move a range to an exact frame count, keeping the in point when possible.
+ *
+ * Used by the frame stepper and the one-second batch stepper. When the wanted
+ * count would run past the end of the video the segment slides backwards
+ * instead of being truncated — the user asked for a length, not a bound.
+ */
+export function rangeOfFrames(
+  range: ClipRange,
+  frames: number,
+  fps: number,
+  mod: number,
+  duration?: number,
+): ClipRange {
+  const wanted = Math.max(1, validFrames(frames, mod));
+  const span = durationFor(wanted, fps);
+  const limit = duration && duration > 0 ? duration : null;
+  let start = range.start;
+  if (limit != null && start + span > limit) start = Math.max(0, limit - span);
+  return { start: ms(start), end: ms(start + span) };
+}
+
+/** Shift a whole segment along the timeline, keeping its length. */
+export function shiftRange(
+  range: ClipRange,
+  delta: number,
+  duration?: number,
+): ClipRange {
+  const span = range.end - range.start;
+  const limit = duration && duration > 0 ? duration : null;
+  let start = Math.max(0, range.start + delta);
+  if (limit != null) start = Math.min(start, Math.max(0, limit - span));
+  return { start: ms(start), end: ms(start + span) };
+}
+
+/** Snap a playhead time onto the target-fps frame grid. */
+export function snapTime(
+  time: number,
+  fps: number,
+  duration?: number,
+): number {
+  const limit = duration && duration > 0 ? duration : null;
+  const snapped = Math.round(time * fps) / fps;
+  return ms(clamp(snapped, 0, limit ?? snapped));
+}
+
+/**
+ * Format a time as `h:mm:ss.ff`, `ff` being the frame inside its second.
+ *
+ * The frame digits count on the *target* grid, so the editor's timecode and
+ * its frame counter can never disagree.
+ */
+export function timecode(time: number, fps: number): string {
+  const total = Math.max(0, time);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = Math.floor(total % 60);
+  const frame = Math.min(
+    Math.max(0, Math.round(fps) - 1),
+    Math.floor((total % 1) * fps),
+  );
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${hours}:${pad(minutes)}:${pad(seconds)}.${pad(frame)}`;
+}
+
+/** Short `m:ss` / `h:mm:ss` label for badges and overview ends. */
+export function shortTime(time: number): string {
+  const total = Math.max(0, Math.round(time));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+    : `${minutes}:${pad(seconds)}`;
+}
+
+/**
+ * Parse an `h:mm:ss.ff` timecode back to seconds, or null when unreadable.
+ *
+ * Accepts the loose forms a user actually types: `12`, `1:05`, `2:03.08`,
+ * `0:01:30.04`. The frame part is read on the target grid.
+ */
+export function parseTimecode(text: string, fps: number): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const [clock, frameText] = trimmed.split(".");
+  const parts = clock.split(":").map((part) => Number(part));
+  if (parts.some((part) => Number.isNaN(part))) return null;
+  let seconds = 0;
+  for (const part of parts) seconds = seconds * 60 + part;
+  const frames = frameText ? Number(frameText) : 0;
+  if (Number.isNaN(frames)) return null;
+  return seconds + frames / fps;
+}
+
+/** The `(width, height)` a cropped segment deploys at, both sides even. */
+export function deploySize(
+  width: number,
+  height: number,
+  shortSide: number,
+): [number, number] {
+  let w = Math.max(1, width);
+  let h = Math.max(1, height);
+  if (shortSide > 0) {
+    const scale = shortSide / Math.min(w, h);
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  const even = (value: number) => Math.max(2, value - (value % 2));
+  return [even(w), even(h)];
+}
+
+/**
+ * Round the way Python does — halves to the nearest *even* integer.
+ *
+ * `Math.round` sends halves up, so a rectangle landing exactly on a half
+ * pixel (a 31.64% crop of a 640px frame is 202.5) would make the editor
+ * promise one width and ffmpeg cut another. The readouts feed a decision —
+ * which ratio to pick — so they must be the backend's arithmetic, not an
+ * approximation of it.
+ */
+function roundHalfEven(value: number): number {
+  const floor = Math.floor(value);
+  const rest = value - floor;
+  if (Math.abs(rest - 0.5) > Number.EPSILON) return Math.round(value);
+  return floor % 2 === 0 ? floor : floor + 1;
+}
+
+/**
+ * The pixel box of a rectangle on a source frame.
+ *
+ * The sides are the *difference of the rounded edges*, exactly how the
+ * backend resolves it (`src.crops.pixel_rect`) — rounding the width directly
+ * would read a pixel off what actually gets rendered.
+ */
+export function pixelRect(
+  rect: { x: number; y: number; w: number; h: number },
+  srcW: number,
+  srcH: number,
+): { left: number; top: number; width: number; height: number } {
+  const left = roundHalfEven((rect.x / 100) * srcW);
+  const top = roundHalfEven((rect.y / 100) * srcH);
+  return {
+    left,
+    top,
+    width: Math.max(
+      1,
+      roundHalfEven(((rect.x + rect.w) / 100) * srcW) - left,
+    ),
+    height: Math.max(
+      1,
+      roundHalfEven(((rect.y + rect.h) / 100) * srcH) - top,
+    ),
+  };
+}

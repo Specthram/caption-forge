@@ -15,6 +15,7 @@ from src import folder_rules as fr
 from src import media
 from src.sqlite_store.base import (
     SORT_DATE_DESC,
+    _media_type_sql,
     _query_all,
     _query_one,
     _sort_order_by,
@@ -62,6 +63,7 @@ def _library_media_query(
     in_dataset_id=None,
     not_in_dataset_id=None,
     wm_tab=None,
+    media_type=None,
 ):
     """Return ``(sql_body, params)`` for the filtered library media set.
 
@@ -94,6 +96,9 @@ def _library_media_query(
     not_in_dataset_id : int, optional
         When given, media linked to this dataset are dropped (the Datasets
         tab's "Add images" picker: only media not yet in the dataset).
+    media_type : str, optional
+        Restricts the set to images or videos (the grids' "Type" filter);
+        see :func:`src.sqlite_store.base._media_type_sql`.
     """
     tag_ids = [int(t) for t in (tag_ids or [])]
     exclude_tag_ids = [int(t) for t in (exclude_tag_ids or [])]
@@ -121,6 +126,7 @@ def _library_media_query(
         )
         dataset_params.append(int(not_in_dataset_id))
     wm_sql = _watermark_tab_sql(wm_tab)
+    type_sql, type_params = _media_type_sql(media_type)
     # A virtual crop (see src.crops) is not a library media: it owns no file
     # on disk and lives inside a dataset only, so it appears neither in the
     # Medias grid nor in the Datasets "add images" picker.
@@ -130,8 +136,8 @@ def _library_media_query(
     )
     if not tag_ids:
         return (
-            live + fav + excl + dataset_sql + wm_sql,
-            list(exclude_tag_ids) + dataset_params,
+            live + fav + excl + dataset_sql + wm_sql + type_sql,
+            list(exclude_tag_ids) + dataset_params + type_params,
         )
     placeholders = ", ".join("?" for _ in tag_ids)
     if match == "all":
@@ -144,9 +150,10 @@ def _library_media_query(
         + excl
         + dataset_sql
         + wm_sql
+        + type_sql
         + " "
         + f"GROUP BY m.id {having}",
-        tag_ids + list(exclude_tag_ids) + dataset_params,
+        tag_ids + list(exclude_tag_ids) + dataset_params + type_params,
     )
 
 
@@ -158,6 +165,7 @@ def count_library_media(
     in_dataset_id=None,
     not_in_dataset_id=None,
     wm_tab=None,
+    media_type=None,
 ) -> int:
     """Return how many library media match a tag filter (no disk access).
 
@@ -165,7 +173,8 @@ def count_library_media(
     materializing (and stat-ing) every media like
     :func:`library_media_filtered`. ``in_dataset_id`` /
     ``not_in_dataset_id`` optionally scope the count to a dataset's
-    membership (see :func:`_library_media_query`).
+    membership, and ``media_type`` to images or videos (see
+    :func:`_library_media_query`).
     """
     body, params = _library_media_query(
         tag_ids,
@@ -175,6 +184,7 @@ def count_library_media(
         in_dataset_id=in_dataset_id,
         not_in_dataset_id=not_in_dataset_id,
         wm_tab=wm_tab,
+        media_type=media_type,
     )
     row = _query_one(
         f"SELECT COUNT(*) AS n FROM (SELECT m.id FROM media m {body})", params
@@ -194,6 +204,7 @@ def library_media_page(
     in_dataset_id=None,
     not_in_dataset_id=None,
     wm_tab=None,
+    media_type=None,
 ) -> list:  # pylint: disable=too-many-arguments,too-many-positional-arguments
     """Return one page of the filtered library media as dicts.
 
@@ -230,6 +241,8 @@ def library_media_page(
     wm_tab : str, optional
         Scope to a Watermark Lab tab's membership (``watermarked`` /
         ``patched``); ``None``/``media`` adds no watermark constraint.
+    media_type : str, optional
+        Restrict to images or videos (the grids' "Type" filter).
     """
     body, params = _library_media_query(
         tag_ids,
@@ -239,6 +252,7 @@ def library_media_page(
         in_dataset_id=in_dataset_id,
         not_in_dataset_id=not_in_dataset_id,
         wm_tab=wm_tab,
+        media_type=media_type,
     )
     join, order, sort_params = _sort_order_by(sort, quality_metric_selected)
     rows = _query_all(

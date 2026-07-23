@@ -25,6 +25,7 @@ import { QualityBadge, RepeatsStepper, TagChip } from "../molecules";
 import { TagPicker } from "../molecules/TagPicker";
 import { CaptionGroundingCard } from "./GroundingCard";
 import { CaptionScoreCard } from "./CaptionScoreCard";
+import { ClipSection } from "./ClipSection";
 import { CropSection } from "./CropSection";
 
 export function CaptionDetailPanel() {
@@ -392,6 +393,14 @@ export function CaptionDetailPanel() {
         <CropSection
           mediaKey={data.key}
           crop={data.crop}
+          isVideo={data.is_video}
+          datasetId={datasetId}
+          onFocusChange={setFocus}
+        />
+
+        <ClipSection
+          mediaKey={data.key}
+          clip={data.clip}
           isVideo={data.is_video}
           datasetId={datasetId}
           onFocusChange={setFocus}

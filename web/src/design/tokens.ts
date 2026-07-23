@@ -55,6 +55,19 @@ export const colors = {
   groundingBtn: "#1b2530",
   groundingBtnHover: "#20303f",
 
+  // Video alias (clips) — a cool blue, so a trimmed video segment never reads
+  // as an image crop (which owns the ember accent). The playhead stays ember:
+  // it is the one moving thing, and must not blend into the segment.
+  clip: "#6fa8dc",
+  clipHover: "#8dbce8",
+  onClip: "#0d1420",
+  clipPill: "#14202e",
+  clipTint: "#18222e",
+  clipPanel: "#101822",
+  clipBorder: "#24405c",
+  clipHoverBg: "#182a3c",
+  clipTrack: "#101116",
+
   // Watermark Lab — a dedicated violet surface, so everything that touches
   // virtual patches reads apart from the ember actions and the blue grounding.
   watermark: "#a78bda",

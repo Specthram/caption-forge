@@ -1,8 +1,10 @@
 /** Media-tab right detail panel (330px): meta, quality, tags, captions. */
 
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  useAddDatasetMedia,
   useAddTag,
+  useDatasets,
   useGroundingEnabled,
   useMediaFullDetail,
   useMediaInvalidator,
@@ -20,6 +22,7 @@ import { useUiStore } from "../../store/uiStore";
 import { Button, Dot, IconButton, Label } from "../atoms";
 import { TagChip } from "../molecules";
 import { TagPicker } from "../molecules/TagPicker";
+import { ClipSection } from "./ClipSection";
 import { CropSection } from "./CropSection";
 import { TagGroundingCard } from "./GroundingCard";
 import { MediaTagScoreCard } from "./MediaTagScoreCard";
@@ -175,14 +178,24 @@ export function MediaDetailPanel({
         </div>
 
         {datasetId != null && (
-          <CropSection
-            mediaKey={data.key}
-            crop={data.crop}
-            isVideo={data.is_video}
-            datasetId={datasetId}
-            datasetName={datasetName}
-            onFocusChange={onFocusChange}
-          />
+          <>
+            <CropSection
+              mediaKey={data.key}
+              crop={data.crop}
+              isVideo={data.is_video}
+              datasetId={datasetId}
+              datasetName={datasetName}
+              onFocusChange={onFocusChange}
+            />
+            <ClipSection
+              mediaKey={data.key}
+              clip={data.clip}
+              isVideo={data.is_video}
+              datasetId={datasetId}
+              datasetName={datasetName}
+              onFocusChange={onFocusChange}
+            />
+          </>
         )}
 
         <WatermarkEncart mediaKey={data.key} />
@@ -208,6 +221,8 @@ export function MediaDetailPanel({
             </div>
           </div>
         )}
+
+        <AddToDatasetSection mediaKey={data.key} inDatasets={data.datasets} />
 
         <div style={{ marginTop: 16 }}>
           <Label>Tags</Label>
@@ -299,6 +314,115 @@ export function MediaDetailPanel({
         )}
       </div>
     </Aside>
+  );
+}
+
+/**
+ * "Add to dataset": a quick-filter box over the existing datasets.
+ *
+ * Only datasets the media is not in yet are offered — the ones it already
+ * belongs to are listed just above by the "In datasets" chips. Adding links
+ * the media (never copies it) and refreshes the chips.
+ */
+function AddToDatasetSection({
+  mediaKey,
+  inDatasets,
+}: {
+  mediaKey: string;
+  inDatasets: string[];
+}) {
+  const [query, setQuery] = useState("");
+  const datasets = useDatasets();
+  const addMedia = useAddDatasetMedia();
+  const invalidateMedia = useMediaInvalidator();
+
+  const already = useMemo(() => new Set(inDatasets), [inDatasets]);
+  const candidates = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return (datasets.data?.datasets ?? []).filter(
+      (row) =>
+        !already.has(row.name) &&
+        (!needle || row.name.toLowerCase().includes(needle)),
+    );
+  }, [datasets.data, already, query]);
+
+  return (
+    <div style={{ marginTop: 16 }}>
+      <Label>Add to dataset</Label>
+      <input
+        value={query}
+        placeholder="Filter datasets…"
+        onChange={(event) => setQuery(event.target.value)}
+        style={{
+          width: "100%",
+          padding: "5px 8px",
+          borderRadius: 6,
+          border: `1px solid ${colors.borderControl}`,
+          background: colors.input,
+          color: colors.text,
+          fontSize: 12,
+        }}
+      />
+      <div
+        style={{
+          marginTop: 6,
+          maxHeight: 152,
+          overflowY: "auto",
+          display: "flex",
+          flexDirection: "column",
+          gap: 2,
+        }}
+      >
+        {candidates.map((row) => (
+          <button
+            key={row.id}
+            disabled={addMedia.isPending}
+            onClick={() =>
+              addMedia.mutate(
+                { id: row.id, media_ids: [Number(mediaKey)] },
+                // The panel's "In datasets" chips come from the media
+                // detail, which the mutation itself does not invalidate.
+                { onSuccess: () => invalidateMedia() },
+              )
+            }
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "5px 8px",
+              borderRadius: 6,
+              border: `1px solid ${colors.border}`,
+              background: colors.input,
+              color: colors.text,
+              fontSize: 11.5,
+              textAlign: "left",
+              cursor: addMedia.isPending ? "not-allowed" : "pointer",
+            }}
+          >
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {row.name}
+            </span>
+            <span style={{ color: colors.textFaint, fontFamily: font.mono }}>
+              +{row.count}
+            </span>
+          </button>
+        ))}
+        {!candidates.length && (
+          <div style={{ fontSize: 11, color: colors.textFaint }}>
+            {query.trim()
+              ? "No dataset matches."
+              : "Already in every dataset."}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 

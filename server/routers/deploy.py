@@ -26,20 +26,32 @@ def _deploy_items(dataset_id: int, caption_type: str) -> list[dict]:
     Watermark patches are applied here too: a media with patched zones deploys
     its *composited* image (patches pasted over the original — the source file
     itself is untouched).
+
+    A *video alias* rides along as ``clip``: its ``path`` is the source video
+    (a clip owns no file), and the spec is what tells the copier to render the
+    segment with ffmpeg instead of copying the whole take.
     """
     resolution = deploy_engine.dataset_deploy_resolution(dataset_id)
     media_list = storage.list_media(dataset_id)
     ids = [int(media["key"]) for media in media_list]
     zones_by = store.zones_bulk(ids)
+    clips_by = store.clip_specs_bulk(ids)
     items = []
     for media in media_list:
         media_id = int(media["key"])
         path = media["path"]
+        clip = clips_by.get(media_id)
         file_ext = deploy_engine.deployed_ext(
-            media["file_extension"], media["is_video"], resolution
+            media["file_extension"],
+            media["is_video"],
+            resolution,
+            is_clip=clip is not None,
         )
         zones = zones_by.get(media_id, [])
-        if path and zones:
+        # Compositing produces a still PNG, which a video's deploy path must
+        # never be handed: it would be re-encoded as a one-frame movie. A
+        # video's patches are simply not applied on the way out.
+        if path and zones and not media["is_video"]:
             composed = wm_compose.ensure_composed(path, media["sha256"], zones)
             if composed is not None:
                 path = str(composed)
@@ -54,6 +66,9 @@ def _deploy_items(dataset_id: int, caption_type: str) -> list[dict]:
                 "sha256": media["sha256"],
                 "file_ext": file_ext,
                 "is_video": media["is_video"],
+                "clip": clip,
+                "width": media["width"],
+                "height": media["height"],
                 "resolution": resolution,
                 "missing": media["missing"],
                 "repeats": media["repeats"],

@@ -20,6 +20,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
+  ClipInfo,
   CropRatio,
   CropRect,
   ViewId,
@@ -91,6 +92,25 @@ interface CropState {
 }
 
 /**
+ * The video-alias editor's session state.
+ *
+ * Deliberately thin: only what *opening* the editor needs. `mediaId` is
+ * always the source video, never a clip — re-editing a segment opens the
+ * editor on its parent with `editId` set and `seed` carrying the segment's
+ * current definition. Everything the editor then mutates (the range, the
+ * playhead, the rectangle, the window) is local to it: the playhead moves
+ * sixty times a second during playback, and pushing that through the global
+ * store would re-render every subscriber of it.
+ */
+interface VideoAliasState {
+  open: boolean;
+  mediaId: number | null;
+  /** The clip being re-edited, or null when a new segment is being cut. */
+  editId: number | null;
+  seed: ClipInfo | null;
+}
+
+/**
  * The Watermark Lab overlay's session state (v2 — fully self-contained).
  *
  * `open` mounts the Lab; `focusKey` is the media whose review panel is shown
@@ -110,6 +130,8 @@ interface DatasetsViewState {
   tab: "media" | "quality" | "caption";
   page: number;
   focusKey: string | null;
+  /** "all" | "img" | "vid" — the grid's media-type filter. */
+  mediaType: string;
 }
 
 /** The Media workspace's filters, sort and page. */
@@ -120,6 +142,8 @@ interface MediaViewState {
   favOnly: boolean;
   sort: string;
   page: number;
+  /** "all" | "img" | "vid" — the grid's media-type filter. */
+  mediaType: string;
 }
 
 /** The Watermark Lab's persisted filter (tags/match/sort/favorites). */
@@ -185,6 +209,7 @@ interface UiState {
   searchOpen: boolean;
   grounding: GroundingState;
   crop: CropState;
+  videoAlias: VideoAliasState;
   zoom: ZoomState;
   compare: CompareState;
   watermark: WatermarkState;
@@ -228,6 +253,11 @@ interface UiState {
   ) => void;
   closeCrop: () => void;
   setCrop: (partial: Partial<CropState>) => void;
+  openVideoAlias: (
+    mediaId: number,
+    edit?: { id: number; clip: ClipInfo },
+  ) => void;
+  closeVideoAlias: () => void;
   openZoom: (src: string, name: string, isVideo?: boolean) => void;
   closeZoom: () => void;
   setZoom: (partial: Partial<ZoomState>) => void;
@@ -280,6 +310,13 @@ const CLOSED_CROP: CropState = {
   zoom: { z: 1, tx: 0, ty: 0 },
 };
 
+const CLOSED_VIDEO_ALIAS: VideoAliasState = {
+  open: false,
+  mediaId: null,
+  editId: null,
+  seed: null,
+};
+
 const CLOSED_COMPARE: CompareState = {
   open: false,
   leftSrc: "",
@@ -295,6 +332,7 @@ const DEFAULT_DATASETS_VIEW: DatasetsViewState = {
   tab: "media",
   page: 1,
   focusKey: null,
+  mediaType: "all",
 };
 
 const DEFAULT_MEDIA_VIEW: MediaViewState = {
@@ -304,6 +342,7 @@ const DEFAULT_MEDIA_VIEW: MediaViewState = {
   favOnly: false,
   sort: "date_desc",
   page: 1,
+  mediaType: "all",
 };
 
 const DEFAULT_WATERMARK_VIEW: WatermarkViewState = {
@@ -341,6 +380,7 @@ export const useUiStore = create<UiState>()(
       searchOpen: false,
       grounding: CLOSED_GROUNDING,
       crop: CLOSED_CROP,
+      videoAlias: CLOSED_VIDEO_ALIAS,
       zoom: CLOSED_ZOOM,
       compare: CLOSED_COMPARE,
       watermark: { open: false, focusKey: null, initialTab: null },
@@ -427,6 +467,16 @@ export const useUiStore = create<UiState>()(
       closeCrop: () => set({ crop: CLOSED_CROP }),
       setCrop: (partial) =>
         set((state) => ({ crop: { ...state.crop, ...partial } })),
+      openVideoAlias: (mediaId, edit) =>
+        set({
+          videoAlias: {
+            open: true,
+            mediaId,
+            editId: edit?.id ?? null,
+            seed: edit?.clip ?? null,
+          },
+        }),
+      closeVideoAlias: () => set({ videoAlias: CLOSED_VIDEO_ALIAS }),
       openZoom: (src, name, isVideo = false) =>
         set({ zoom: { ...CLOSED_ZOOM, open: true, src, name, isVideo } }),
       closeZoom: () => set({ zoom: CLOSED_ZOOM }),
@@ -467,7 +517,20 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "cf-ui",
-      version: 1,
+      version: 2,
+      // A persisted view slice replaces its default wholesale, so a v1 store
+      // (written before the grids' media-type filter existed) would restore
+      // an undefined `mediaType`. Fill the new keys in without dropping the
+      // filters the user already had.
+      migrate: (persisted, version) => {
+        if (version >= 2) return persisted as UiState;
+        const state = persisted as Partial<UiState>;
+        return {
+          ...state,
+          datasetsView: { ...DEFAULT_DATASETS_VIEW, ...state.datasetsView },
+          mediaView: { ...DEFAULT_MEDIA_VIEW, ...state.mediaView },
+        } as UiState;
+      },
       // Where the user *is*, never what happens to be *open*: an overlay,
       // the jobs drawer and the search palette all come back closed.
       partialize: (state) => ({

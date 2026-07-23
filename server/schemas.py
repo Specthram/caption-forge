@@ -76,6 +76,18 @@ class SaveCaptionBody(BaseModel):
     amend: bool = False
 
 
+class ReplaceCaptionsBody(BaseModel):
+    """Body for a dataset-wide literal search and replace on captions.
+
+    ``find`` is matched literally (never as a regex); an empty term is a
+    no-op. Each modified caption is saved as a new revision.
+    """
+
+    find: str
+    replace: str = ""
+    ignore_case: bool = True
+
+
 class SelectRevisionBody(BaseModel):
     """Body for pinning/following a caption revision."""
 
@@ -601,6 +613,51 @@ class CropPlaceBody(BaseModel):
 
     dataset_id: int
     mode: str = "replace"
+
+
+class ClipRange(BaseModel):
+    """A video alias's in/out points, in seconds of the source."""
+
+    start: float
+    end: float
+
+
+class ClipCreateBody(BaseModel):
+    """Body for creating a video alias and placing it in a dataset."""
+
+    media_id: int
+    range: ClipRange
+    rect: CropRect | None = None
+    ratio: str = "free"
+    fps: float | None = None
+    mute: bool = False
+    dataset_id: int
+    # "replace" swaps the source video's dataset entry, "beside" keeps both.
+    mode: str = "replace"
+
+
+class ClipUpdateBody(BaseModel):
+    """Body for re-editing a video alias; omitted fields keep their value."""
+
+    range: ClipRange | None = None
+    rect: CropRect | None = None
+    ratio: str | None = None
+    fps: float | None = None
+    mute: bool | None = None
+
+
+class ClipPlaceBody(BaseModel):
+    """Body for adding an existing video alias to a dataset."""
+
+    dataset_id: int
+    mode: str = "replace"
+
+
+class ClipConfigBody(BaseModel):
+    """Body for setting a video's training profile (Wan / LTX / custom)."""
+
+    mode: str | None = None
+    fps: float | None = None
 
 
 class WatermarkBox(BaseModel):

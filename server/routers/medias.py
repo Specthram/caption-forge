@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, Query
 
-from server.routers import crops
+from server.routers import clips, crops
 from src import caption_score, quality, settings, storage
 from src import sqlite_store as store
 from src.media import is_video_file
@@ -29,6 +29,7 @@ def grid(
     favorites_only: bool = False,
     sort: str = "date_desc",
     quality_metric: str | None = None,
+    media_type: str = store.MEDIA_TYPE_ANY,
 ) -> dict:
     """Return one filtered page of the library as media cards (with tags)."""
     total = store.count_library_media(
@@ -36,6 +37,7 @@ def grid(
         match=match,
         favorites_only=favorites_only,
         exclude_tag_ids=exclude_tag_ids or None,
+        media_type=media_type,
     )
     page = store.library_media_page(
         tag_ids or None,
@@ -46,6 +48,7 @@ def grid(
         quality_metric_selected=quality_metric,
         favorites_only=favorites_only,
         exclude_tag_ids=exclude_tag_ids or None,
+        media_type=media_type,
     )
     ids = [item["id"] for item in page]
     tags = store.tags_for_media_bulk(ids)
@@ -122,6 +125,7 @@ def _detail_payload(media: dict, media_id: int) -> dict:
         "is_video": is_video_file(f"x.{media['file_extension']}"),
         "favorite": media["favorite"],
         "crop": crops.crop_card(media),
+        "clip": clips.clip_card(media),
         "file": f"/api/media/{media_id}/file",
         "thumb": f"/api/media/{media_id}/thumb",
         "meta": {

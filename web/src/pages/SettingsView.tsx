@@ -118,6 +118,7 @@ export function SettingsView() {
             ["Internal media directory", "internal_media_dir"],
             ["Deploy directory", "deploy_dir"],
             ["Watermark models directory (.pt)", "watermark_models_dir"],
+            ["ffmpeg folder (empty = PATH)", "ffmpeg_dir"],
           ] as [string, string][]
         ).map(([label, key]) => (
           <Field key={key} label={label}>

@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from server.jobs import manager
-from server.routers import crops
+from server.routers import clips, crops
 from server.runners import dataset_report as report_runner
 from server.schemas import (
     ComposePreviewBody,
@@ -34,8 +34,12 @@ def _media_card(item: dict) -> dict:
         "width": item["width"],
         "height": item["height"],
         "favorite": bool(item.get("favorite")),
+        # Per-dataset exclusion flag: absent on library rows (the composer's
+        # candidates), which belong to no dataset yet.
+        "hidden": bool(item.get("hidden")),
         "is_video": is_video_file(f"x.{item['file_extension']}"),
         "crop": crops.crop_card(item),
+        "clip": clips.clip_card(item),
     }
 
 
@@ -91,11 +95,16 @@ def dataset_media(
     offset: int = 0,
     limit: int = 60,
     quality_metric: str | None = None,
+    media_type: str = store.MEDIA_TYPE_ANY,
 ) -> dict:
     """Return one page of a dataset's media as cards."""
-    total = store.count_media_in_dataset(dataset_id)
+    total = store.count_media_in_dataset(dataset_id, media_type=media_type)
     page = store.media_in_dataset_page(
-        dataset_id, offset, limit, quality_metric_selected=quality_metric
+        dataset_id,
+        offset,
+        limit,
+        quality_metric_selected=quality_metric,
+        media_type=media_type,
     )
     return {"total": total, "items": [_media_card(item) for item in page]}
 

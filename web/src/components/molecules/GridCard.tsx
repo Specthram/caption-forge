@@ -11,6 +11,8 @@ export function GridCard({
   onClick,
   onRemove,
   onCrop,
+  onClip,
+  onToggleHidden,
 }: {
   card: MediaGridCard;
   selected?: boolean;
@@ -22,8 +24,15 @@ export function GridCard({
   /** When set, a ⌗ opens the crop overlay — on a fresh frame, or on the
    *  card's own rectangle when it already is a crop. */
   onCrop?: () => void;
+  /** The video counterpart: a ✂ opens the video-alias editor, on a fresh
+   *  segment or on the card's own one when it already is a clip. */
+  onClip?: () => void;
+  /** When set, a 👁 toggles the media's per-dataset exclusion from deploy. */
+  onToggleHidden?: () => void;
 }) {
+  const alias = onCrop ?? onClip;
   const outline = focused ? colors.info : selected ? colors.accent : colors.border;
+  const hidden = !!card.hidden;
   return (
     <div
       onClick={onClick}
@@ -32,7 +41,7 @@ export function GridCard({
         position: "relative",
         borderRadius: 8,
         overflow: "hidden",
-        border: `1px solid ${outline}`,
+        border: `1px solid ${hidden ? colors.borderControl : outline}`,
         boxShadow:
           focused || selected ? `0 0 0 1px ${outline}` : undefined,
         cursor: "pointer",
@@ -44,9 +53,66 @@ export function GridCard({
           src={card.thumb}
           alt={card.name}
           loading="lazy"
-          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            // Excluded from deploy: read as inert without hiding the subject.
+            filter: hidden ? "grayscale(1)" : undefined,
+            opacity: hidden ? 0.4 : 1,
+          }}
         />
       </div>
+      {onToggleHidden && (
+        <button
+          type="button"
+          title={
+            hidden
+              ? "Hidden — not copied on deploy. Click to include again."
+              : "Hide from deploy (kept in the dataset)"
+          }
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleHidden();
+          }}
+          style={{
+            position: "absolute",
+            top: 5,
+            left: onRemove ? 31 : 5,
+            width: 22,
+            height: 22,
+            borderRadius: "50%",
+            border: "none",
+            background: hidden
+              ? "rgba(0,0,0,0.68)"
+              : "rgba(0,0,0,0.42)",
+            color: hidden ? colors.textFaint : "#fff",
+            fontSize: 11,
+            lineHeight: 1,
+            cursor: "pointer",
+          }}
+        >
+          {hidden ? "🚫" : "👁"}
+        </button>
+      )}
+      {hidden && (
+        <span
+          style={{
+            position: "absolute",
+            top: 5,
+            right: 5,
+            fontSize: 8.5,
+            fontWeight: 600,
+            fontFamily: font.mono,
+            color: "#fff",
+            background: "rgba(0,0,0,0.62)",
+            padding: "1px 5px",
+            borderRadius: 4,
+          }}
+        >
+          NOT DEPLOYED
+        </span>
+      )}
       {onRemove && (
         <button
           type="button"
@@ -74,7 +140,10 @@ export function GridCard({
           ✕
         </button>
       )}
-      <span style={{ position: "absolute", top: 5, right: 5 }}>
+      {/* Pushed down when the "NOT DEPLOYED" ribbon takes the corner. */}
+      <span
+        style={{ position: "absolute", top: hidden ? 24 : 5, right: 5 }}
+      >
         <QualityBadge score={card.quality} />
       </span>
       {card.favorite && !onRemove && (
@@ -89,7 +158,7 @@ export function GridCard({
           style={{
             position: "absolute",
             bottom: 5,
-            right: onCrop ? 29 : 5,
+            right: alias ? 29 : 5,
             fontSize: 9.5,
             fontFamily: font.mono,
             color: "#fff",
@@ -99,6 +168,25 @@ export function GridCard({
           }}
         >
           {card.width}×{card.height}
+        </span>
+      )}
+      {card.clip && (
+        <span
+          title="Virtual video alias — ffmpeg renders it at deploy"
+          style={{
+            position: "absolute",
+            bottom: 5,
+            left: 5,
+            fontSize: 8.5,
+            fontWeight: 600,
+            fontFamily: font.mono,
+            color: colors.onClip,
+            background: "rgba(111,168,220,0.92)",
+            padding: "1px 4px",
+            borderRadius: 4,
+          }}
+        >
+          ✂ {card.clip.duration.toFixed(1)}s · {card.clip.frames}f
         </span>
       )}
       {card.crop && (
@@ -120,13 +208,21 @@ export function GridCard({
           ⌗ {card.crop.width}×{card.crop.height}
         </span>
       )}
-      {onCrop && (
+      {alias && (
         <button
           type="button"
-          title={card.crop ? "Edit this crop" : "Crop this image"}
+          title={
+            onClip
+              ? card.clip
+                ? "Edit this video alias"
+                : "Cut a video alias out of this video"
+              : card.crop
+                ? "Edit this crop"
+                : "Crop this image"
+          }
           onClick={(event) => {
             event.stopPropagation();
-            onCrop();
+            alias();
           }}
           style={{
             position: "absolute",
@@ -137,13 +233,13 @@ export function GridCard({
             borderRadius: 5,
             border: "none",
             background: "rgba(15,16,19,0.82)",
-            color: colors.accent,
+            color: onClip ? colors.clip : colors.accent,
             fontSize: 11,
             lineHeight: 1,
             cursor: "pointer",
           }}
         >
-          ⌗
+          {onClip ? "✂" : "⌗"}
         </button>
       )}
     </div>

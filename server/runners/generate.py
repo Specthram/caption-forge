@@ -3,6 +3,7 @@
 import random
 
 from server.jobs import Progress
+from src import sqlite_store as store
 from src import (
     captioner,
     loader,
@@ -95,7 +96,8 @@ def generate_body(params):
             key = str(key)
             path = storage.media_path(dataset_ref, key)
             if path:
-                text = _caption_one(path, params, seed, profile)
+                segment = store.clip_spec(int(key))
+                text = _caption_one(path, params, seed, profile, segment)
                 storage.write_caption(dataset_ref, key, caption_type, text)
                 if params.review_after:
                     storage.run_integrity_review(
@@ -143,7 +145,9 @@ def _review_all(progress: Progress, params, keys) -> int:
     return result.get("findings", 0)
 
 
-def _caption_one(path: str, params, seed: int, profile: dict | None) -> str:
+def _caption_one(
+    path: str, params, seed: int, profile: dict | None, segment=None
+) -> str:
     """Caption one media file (video vs image dispatch).
 
     Generation params come from the captioner ``profile`` when the job
@@ -151,6 +155,10 @@ def _caption_one(path: str, params, seed: int, profile: dict | None) -> str:
     fps / seconds / frame prompt from Settings inside
     :func:`src.captioner.generate_captions_for_video` (the profile image
     resolution is image-only), so only the shared parameters are passed.
+
+    ``segment`` is set when the media is a *video alias*: its path is the
+    whole source video, so without the segment the caption would describe
+    footage the alias does not contain.
     """
     temperature = profile["temp"] if profile else params.temperature
     think_mode = profile["think"] if profile else params.think_mode
@@ -161,6 +169,7 @@ def _caption_one(path: str, params, seed: int, profile: dict | None) -> str:
             temperature,
             seed,
             think_mode=think_mode,
+            segment=segment,
         )
     return captioner.generate_caption(
         path,

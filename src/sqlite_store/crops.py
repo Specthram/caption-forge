@@ -34,27 +34,43 @@ _DERIVED_MEDIA_TABLES = (
 _DERIVED_REVISION_TABLES = ("caption_grounding", "caption_score")
 
 
-def is_crop(media_id: int) -> bool:
-    """Return whether a media id is a virtual crop."""
+def is_alias(media_id: int) -> bool:
+    """Return whether a media id is a virtual alias (a crop or a clip).
+
+    Both kinds carry a ``parent_media_id``, which is the predicate every
+    listing of *files on disk* excludes on. Use :func:`is_crop` to tell an
+    image rectangle from a video segment (see :mod:`src.sqlite_store.clips`).
+    """
     row = _query_one(
         "SELECT parent_media_id FROM media WHERE id = ?", (media_id,)
     )
     return bool(row and row["parent_media_id"])
 
 
+def is_crop(media_id: int) -> bool:
+    """Return whether a media id is a virtual *image* crop."""
+    row = _query_one(
+        "SELECT parent_media_id, clip_range FROM media WHERE id = ?",
+        (media_id,),
+    )
+    return bool(row and row["parent_media_id"] and not row["clip_range"])
+
+
 def get_crop(media_id: int):
     """Return a crop's ``{id, parent_media_id, sha256, rect, ratio}``, or None.
 
-    ``None`` is returned for an unknown id and for an ordinary media (one
-    without a parent), so callers can use it as the "is this a crop" probe
-    that also hands back the rectangle.
+    ``None`` is returned for an unknown id, for an ordinary media (one without
+    a parent) and for a video clip (a parent plus a ``clip_range``), so
+    callers can use it as the "is this a crop" probe that also hands back the
+    rectangle.
     """
     row = _query_one(
         "SELECT id, parent_media_id, sha256, crop_rect, crop_ratio, "
-        "width, height FROM media WHERE id = ? AND deleted_at IS NULL",
+        "clip_range, width, height FROM media "
+        "WHERE id = ? AND deleted_at IS NULL",
         (media_id,),
     )
-    if row is None or not row["parent_media_id"]:
+    if row is None or not row["parent_media_id"] or row["clip_range"]:
         return None
     return _crop_dict(row)
 
@@ -81,8 +97,8 @@ def all_crop_shas() -> set:
     crop row is gone (see :mod:`src.maintenance`).
     """
     rows = _query_all(
-        "SELECT sha256 FROM media "
-        "WHERE parent_media_id IS NOT NULL AND deleted_at IS NULL"
+        "SELECT sha256 FROM media WHERE parent_media_id IS NOT NULL "
+        "AND clip_range IS NULL AND deleted_at IS NULL"
     )
     return {row["sha256"] for row in rows}
 
@@ -98,7 +114,8 @@ def list_crops(parent_media_id: int) -> list:
     rows = _query_all(
         "SELECT id, parent_media_id, sha256, crop_rect, crop_ratio, "
         "width, height FROM media "
-        "WHERE parent_media_id = ? AND deleted_at IS NULL ORDER BY id",
+        "WHERE parent_media_id = ? AND clip_range IS NULL "
+        "AND deleted_at IS NULL ORDER BY id",
         (parent_media_id,),
     )
     items = [_crop_dict(row) for row in rows]
@@ -258,15 +275,19 @@ def update_crop(media_id: int, rect, ratio: str = None) -> dict:
                 ),
             )
             if sha256 != crop["sha256"]:
-                _drop_derived(conn, media_id)
+                drop_derived_measurements(conn, media_id)
     if sha256 != crop["sha256"]:
         crops.delete_render(crop["sha256"])
     effective_file(media_id)
     return get_crop(media_id)
 
 
-def _drop_derived(conn, media_id: int) -> None:
-    """Delete every measurement made on a crop's former pixels."""
+def drop_derived_measurements(conn, media_id: int) -> None:
+    """Delete every measurement made on an alias's former pixels.
+
+    Shared with the clip repository: re-framing a rectangle and re-trimming a
+    segment invalidate the same tables, on the same transaction.
+    """
     for table in _DERIVED_MEDIA_TABLES:
         conn.execute(f"DELETE FROM {table} WHERE media_id = ?", (media_id,))
     revisions = (
@@ -280,8 +301,23 @@ def _drop_derived(conn, media_id: int) -> None:
         )
 
 
+def _alias_parent(media_id: int):
+    """Return an alias's parent media id, or None when it is not an alias.
+
+    Shared by the crop and the clip repositories: placing an alias in a
+    dataset and deleting it are the same operations whatever the alias frames
+    (see :func:`place_crop` and :func:`delete_crop`).
+    """
+    row = _query_one(
+        "SELECT parent_media_id FROM media "
+        "WHERE id = ? AND deleted_at IS NULL",
+        (media_id,),
+    )
+    return row["parent_media_id"] if row and row["parent_media_id"] else None
+
+
 def place_crop(dataset_id: int, crop_id: int, mode: str = "replace") -> dict:
-    """Add a crop to a dataset, either replacing its parent or beside it.
+    """Add an alias to a dataset, either replacing its parent or beside it.
 
     ``"replace"`` swaps the parent's entry for the crop, inheriting its
     ``hidden`` flag and ``repeats`` count — the dataset keeps the same number
@@ -301,13 +337,12 @@ def place_crop(dataset_id: int, crop_id: int, mode: str = "replace") -> dict:
     Raises
     ------
     ValueError
-        When ``crop_id`` is not a crop, or ``"replace"`` is asked of a
+        When ``crop_id`` is not an alias, or ``"replace"`` is asked of a
         dataset the parent does not belong to.
     """
-    crop = get_crop(crop_id)
-    if crop is None:
-        raise ValueError(f"media #{crop_id} is not a crop")
-    parent_id = crop["parent_media_id"]
+    parent_id = _alias_parent(crop_id)
+    if parent_id is None:
+        raise ValueError(f"media #{crop_id} is not an alias")
     replace = mode != "beside"
     if dataset_id in _dataset_ids(crop_id):
         return {"crop_id": crop_id, "replaced": False}
@@ -339,13 +374,13 @@ def place_crop(dataset_id: int, crop_id: int, mode: str = "replace") -> dict:
 
 
 def delete_crop(media_id: int) -> dict:
-    """Delete a crop, restoring its parent in the datasets it stood in.
+    """Delete an alias, restoring its parent in the datasets it stood in.
 
-    Removing a crop must not silently shrink a dataset: wherever the crop
-    replaced its parent (the parent is not an entry of that dataset), the
-    parent takes its place again. Where both were present side by side, only
-    the crop goes. The cached PNG is dropped; the parent's own pixels, tags
-    and captions are untouched.
+    Removing an alias must not silently shrink a dataset: wherever it replaced
+    its parent (the parent is not an entry of that dataset), the parent takes
+    its place again. Where both were present side by side, only the alias
+    goes. A crop's cached PNG is dropped (a clip has none); the parent's own
+    pixels, tags and captions are untouched.
 
     Returns
     -------
@@ -353,9 +388,9 @@ def delete_crop(media_id: int) -> dict:
         ``{"deleted": bool, "restored": [dataset_id, ...]}``.
     """
     crop = get_crop(media_id)
-    if crop is None:
+    parent_id = crop["parent_media_id"] if crop else _alias_parent(media_id)
+    if parent_id is None:
         return {"deleted": False, "restored": []}
-    parent_id = crop["parent_media_id"]
     restored = []
     with closing(db.connect()) as conn:
         with conn:
@@ -373,5 +408,6 @@ def delete_crop(media_id: int) -> dict:
                 if cursor.rowcount:
                     restored.append(dataset_id)
             conn.execute("DELETE FROM media WHERE id = ?", (media_id,))
-    crops.delete_render(crop["sha256"])
+    if crop is not None:
+        crops.delete_render(crop["sha256"])
     return {"deleted": True, "restored": restored}

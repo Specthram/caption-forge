@@ -22,6 +22,7 @@ import {
   useUpdateCrop,
 } from "../../api/hooks";
 import type { CropRatio, CropRect } from "../../api/types";
+import { bucketOf } from "../../lib/aspectBuckets";
 import { colors, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
 
@@ -37,19 +38,6 @@ const RATIOS: CropRatio[] = [
   "3:4",
   "16:9",
   "9:16",
-];
-
-/** The aspect ratios a trainer buckets images into, for the deploy readout. */
-const BUCKETS: { ratio: number; label: string }[] = [
-  { ratio: 1, label: "1:1" },
-  { ratio: 3 / 2, label: "3:2" },
-  { ratio: 2 / 3, label: "2:3" },
-  { ratio: 4 / 3, label: "4:3" },
-  { ratio: 3 / 4, label: "3:4" },
-  { ratio: 16 / 9, label: "16:9" },
-  { ratio: 9 / 16, label: "9:16" },
-  { ratio: 7 / 5, label: "7:5" },
-  { ratio: 5 / 7, label: "5:7" },
 ];
 
 type Handle = "nw" | "ne" | "se" | "sw" | "n" | "s" | "e" | "w";
@@ -95,21 +83,6 @@ function effectiveRes(rect: CropRect, srcW: number, srcH: number, res: number) {
   if (!res || short <= res) return { cw, ch, ow: cw, oh: ch };
   const scale = res / short;
   return { cw, ch, ow: Math.round(cw * scale), oh: Math.round(ch * scale) };
-}
-
-/** The training bucket a size lands in; `ok` when within 2% of it. */
-function bucketOf(cw: number, ch: number) {
-  const aspect = cw / ch;
-  let best = BUCKETS[0];
-  let distance = Infinity;
-  for (const bucket of BUCKETS) {
-    const delta = Math.abs(bucket.ratio - aspect) / bucket.ratio;
-    if (delta < distance) {
-      distance = delta;
-      best = bucket;
-    }
-  }
-  return { label: best.label, ok: distance <= 0.02 };
 }
 
 /**

@@ -64,19 +64,29 @@ export function MediaCard({
         </span>
         {card.is_video && (
           <span
+            title={
+              card.clip
+                ? "Virtual video alias — ffmpeg renders it at deploy"
+                : undefined
+            }
             style={{
               position: "absolute",
               bottom: 6,
               left: 6,
-              fontSize: 10,
+              fontSize: card.clip ? 8.5 : 10,
+              fontWeight: card.clip ? 600 : undefined,
               fontFamily: font.mono,
-              color: "#fff",
-              background: "rgba(0,0,0,0.5)",
+              color: card.clip ? colors.onClip : "#fff",
+              background: card.clip
+                ? "rgba(111,168,220,0.92)"
+                : "rgba(0,0,0,0.5)",
               padding: "1px 5px",
               borderRadius: 4,
             }}
           >
-            ▶
+            {card.clip
+              ? `✂ ${card.clip.duration.toFixed(1)}s · ${card.clip.frames}f`
+              : "▶"}
           </span>
         )}
         {locked && (

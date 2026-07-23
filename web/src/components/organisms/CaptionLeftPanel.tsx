@@ -17,6 +17,8 @@ import {
   useProfiles,
   usePrompts,
   useRememberPrompt,
+  useReplaceAll,
+  useReplacePreview,
   useSavePrompt,
   useUndeploy,
 } from "../../api/hooks";
@@ -75,6 +77,57 @@ export function CaptionLeftPanel() {
   const prompts = usePrompts(modelType);
   const [selectedTitle, setSelectedTitle] = useState("");
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  const [find, setFind] = useState("");
+  const [replaceWith, setReplaceWith] = useState("");
+  const [ignoreCase, setIgnoreCase] = useState(true);
+  const replacePreview = useReplacePreview(
+    datasetId,
+    captionType,
+    find,
+    ignoreCase,
+  );
+  const replaceAll = useReplaceAll();
+  // Editing the search clears the previous "Replaced N" result line.
+  const editSearch = (apply: () => void) => {
+    if (replaceAll.isSuccess) {
+      replaceAll.reset();
+    }
+    apply();
+  };
+  const tagsType = captionType === "tags";
+  const matches = replacePreview.data;
+  const replaceReady =
+    datasetId != null && !tagsType && find.length > 0 &&
+    (matches?.captions ?? 0) > 0;
+  const replaceHint = useMemo(() => {
+    if (tagsType) {
+      return { text: "Tags are edited from the card tag picker.", warn: true };
+    }
+    if (replaceAll.isSuccess && !replaceAll.isPending) {
+      const done = replaceAll.data;
+      return {
+        text: `Replaced ${done.occurrences} in ${done.captions} caption${
+          done.captions === 1 ? "" : "s"
+        }.`,
+        warn: false,
+      };
+    }
+    if (!find) {
+      return { text: "Whole dataset, current caption type.", warn: false };
+    }
+    if (!matches) {
+      return { text: "Counting…", warn: false };
+    }
+    if (!matches.captions) {
+      return { text: `No match in ${matches.media} captions.`, warn: false };
+    }
+    return {
+      text: `${matches.occurrences} occurrence${
+        matches.occurrences === 1 ? "" : "s"
+      } in ${matches.captions} caption${matches.captions === 1 ? "" : "s"}.`,
+      warn: true,
+    };
+  }, [tagsType, replaceAll.isSuccess, replaceAll.isPending, replaceAll.data, find, matches]);
   const reviewJob = useJobsStore((state) =>
     reviewJobId ? state.jobs[reviewJobId] : undefined,
   );
@@ -389,6 +442,59 @@ export function CaptionLeftPanel() {
             Ground after generation
           </label>
         )}
+      </Section>
+
+      <Section title="Search & replace">
+        <input
+          value={find}
+          placeholder="Find in captions"
+          onChange={(event) => editSearch(() => setFind(event.target.value))}
+          style={selectStyle}
+        />
+        <input
+          value={replaceWith}
+          placeholder="Replace with"
+          onChange={(event) =>
+            editSearch(() => setReplaceWith(event.target.value))
+          }
+          style={{ ...selectStyle, marginTop: 6 }}
+        />
+        <label style={checkboxRow}>
+          <input
+            type="checkbox"
+            checked={ignoreCase}
+            onChange={(event) =>
+              editSearch(() => setIgnoreCase(event.target.checked))
+            }
+          />
+          Ignore case
+        </label>
+        <div
+          style={{
+            marginTop: 8,
+            fontSize: 11,
+            color: replaceHint.warn ? colors.warn : colors.textFaint,
+          }}
+        >
+          {replaceHint.text}
+        </div>
+        <Button
+          block
+          disabled={!replaceReady || replaceAll.isPending}
+          onClick={() =>
+            datasetId != null &&
+            replaceAll.mutate({
+              dataset_id: datasetId,
+              caption_type: captionType,
+              find,
+              replace: replaceWith,
+              ignore_case: ignoreCase,
+            })
+          }
+          style={{ marginTop: 8 }}
+        >
+          {replaceAll.isPending ? <Spinner size={12} /> : "Replace all"}
+        </Button>
       </Section>
 
       <Section title="Deploy">

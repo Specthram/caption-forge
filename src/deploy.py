@@ -99,15 +99,21 @@ def dataset_deploy_resolution(dataset_id: int) -> int:
         return 0
 
 
-def deployed_ext(file_ext: str, is_video: bool, resolution: int) -> str:
+def deployed_ext(
+    file_ext: str, is_video: bool, resolution: int, is_clip: bool = False
+) -> str:
     """Return the on-disk extension a media deploys under.
 
-    With a resize resolution set, an image is re-encoded to lossless PNG so
-    its deployed extension becomes ``png``; videos are never resized and keep
-    their original extension, as does every media when resizing is off.
+    With a resize resolution set, an image is re-encoded to lossless PNG and a
+    video is re-encoded to h264 in an mp4 container (whatever it was muxed in
+    before), so both land under a new extension. A *clip* is always produced
+    by ffmpeg — it has a segment to trim whether or not anything is resized —
+    so it is always an mp4. Everything else keeps its own extension.
     """
-    if resolution and resolution > 0 and not is_video:
-        return "png"
+    if is_clip:
+        return "mp4"
+    if resolution and resolution > 0:
+        return "mp4" if is_video else "png"
     return file_ext
 
 
@@ -529,24 +535,114 @@ def _sync_copy(
     caption_name: str,
     caption: str,
 ) -> int:
-    """Copy one media copy's image (if needed) and write its caption file.
+    """Write one media copy's file (if needed) and its caption file.
 
-    Differential: unresized image copied only when absent; resized image
-    (re)written only when missing/stale; caption (re)written only when content
-    differs — an up-to-date copy touches disk not at all. Returns files written
-    (0, 1 or 2).
+    Differential: an unresized media is copied only when absent; a resized
+    image or a rendered video is (re)written only when missing or stale; the
+    caption is (re)written only when its content differs — an up-to-date copy
+    touches disk not at all. Returns files written (0, 1 or 2).
     """
     written = 0
     image_dst = deploy_dir / image_name
     source = Path(item["path"])
     resolution = item.get("resolution") or 0
-    resize = resolution > 0 and not item.get("is_video") and source.is_file()
-    written += _sync_image(source, image_dst, resize, resolution)
+    if item.get("is_video"):
+        written += _sync_video(source, image_dst, item)
+    else:
+        resize = resolution > 0 and source.is_file()
+        written += _sync_image(source, image_dst, resize, resolution)
     caption_dst = deploy_dir / caption_name
     if _read_deployed_caption(caption_dst) != caption:
         caption_dst.write_text(caption, encoding="utf-8")
         written += 1
     return written
+
+
+def _sync_video(source: Path, video_dst: Path, item: dict) -> int:
+    """Write one video copy; return 1 when a file was produced.
+
+    Three cases, in order. A **clip** is *rendered* — trimmed, cropped, put on
+    its target frame rate and scaled — because no file of it exists anywhere
+    else. A plain video under a resize target is **re-encoded** at that
+    resolution, the moving-image equivalent of the PNG downscale images get. A
+    plain video with resizing off is **copied** verbatim, as it always was.
+    """
+    # pylint: disable=import-outside-toplevel  # ffmpeg-backed, video only.
+    from src import clips
+
+    clip = item.get("clip")
+    if clip:
+        if not _needs_video_render(video_dst, item):
+            return 0
+        return 1 if clips.render(source, video_dst, clip) else 0
+    target = _video_target_size(item)
+    if target is not None and source.is_file():
+        if not _needs_video_render(video_dst, item):
+            return 0
+        return 1 if clips.transcode(source, video_dst, target) else 0
+    if source.is_file() and _needs_copy(source, video_dst):
+        shutil.copy2(source, video_dst)
+        return 1
+    return 0
+
+
+def _video_target_size(item: dict):
+    """Return the ``(w, h)`` a *plain* video is re-encoded at, or None.
+
+    None means "do not re-encode": no resize target, unknown dimensions, or a
+    video already at or below it. Downscale-only, exactly like an image (see
+    :func:`_target_size`) — deploying a 480p source into a 1280 dataset must
+    not blow it up to 1280. The sides are evened because h264 in 4:2:0
+    refuses odd dimensions.
+
+    A *clip* never comes through here: it carries the resolution of the
+    training profile it was cut for (480 Wan, 512 LTX), and picking that
+    profile is choosing the format — the dataset-wide target must not
+    override it, in either direction.
+    """
+    resolution = max(0, int(item.get("resolution") or 0))
+    width, height = item.get("width"), item.get("height")
+    if resolution <= 0 or not width or not height:
+        return None
+    scaled = _target_size(int(width), int(height), resolution)
+    target = (_even(scaled[0]), _even(scaled[1]))
+    return None if target == (int(width), int(height)) else target
+
+
+def _even(value: int) -> int:
+    """Return a dimension rounded down to an even number, at least 2."""
+    return max(2, int(value) - (int(value) % 2))
+
+
+def _needs_video_render(video_dst: Path, item: dict) -> bool:
+    """Return whether a video's deployed copy must be (re)produced.
+
+    Missing, or no longer matching what the item now asks for. Comparing the
+    *output's own* dimensions and frame count — rather than trusting the
+    content hash the file is named after — is what catches the settings that
+    are not part of a clip's identity: the deploy resolution, and the training
+    profile behind it. Mirrors :func:`_needs_resize_write` for images.
+    """
+    if not video_dst.exists():
+        return True
+    # pylint: disable=import-outside-toplevel  # See _sync_video.
+    from src import clips
+
+    info = clips.probe(video_dst)
+    clip = item.get("clip")
+    if clip:
+        expected = clips.deploy_size(
+            clip["width"], clip["height"], clip.get("short_side") or 0
+        )
+        if (info["width"], info["height"]) != expected:
+            return True
+        frames = clips.frames_between(
+            clip["range"]["start"], clip["range"]["end"], clip["fps"]
+        )
+        deployed = clips.frames_between(0.0, info["duration"], info["fps"])
+        return abs(deployed - frames) > 1
+    target = _video_target_size(item)
+    return target is not None and (info["width"], info["height"]) != target
 
 
 def _prune_media_extras(

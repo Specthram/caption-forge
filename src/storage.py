@@ -112,10 +112,15 @@ def _media_item(row) -> dict:
         "name": row["name"],
         "width": row["width"],
         "height": row["height"],
-        # Virtual crop alias (see src.crops); None on an ordinary media.
+        # Virtual alias (see src.crops and src.clips); None on an ordinary
+        # media. A parent plus a clip_range marks a video segment rather than
+        # an image rectangle.
         "parent_media_id": row["parent_media_id"],
         "crop_rect": row["crop_rect"],
         "crop_ratio": row["crop_ratio"],
+        "clip_range": row["clip_range"],
+        "clip_fps": row["clip_fps"],
+        "clip_mute": row["clip_mute"],
         "quality_score": row["quality_score"],
         "quality_metric": row["quality_metric"],
     }

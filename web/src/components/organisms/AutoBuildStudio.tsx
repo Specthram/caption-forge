@@ -1213,6 +1213,7 @@ function SeedPopover({
     favorites_only: false,
     sort: "date_desc",
     quality_metric: "",
+    media_type: "all",
   });
   const options = (grid.data?.items ?? [])
     .filter(
