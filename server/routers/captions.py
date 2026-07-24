@@ -259,6 +259,7 @@ def _detail_payload(
                 is_clip=bool(media.get("clip_range")),
             ),
             repeats,
+            is_video=_is_video(media),
         ),
     }
 

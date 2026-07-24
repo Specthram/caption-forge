@@ -15,9 +15,26 @@ def create_zip_archive(input_folder: str | Path) -> str:
 
     Non-recursive. Returns the path to the ``collection.zip`` in the temp dir.
     """
+    return create_multi_zip_archive([(None, input_folder)])
+
+
+def create_multi_zip_archive(folders) -> str:
+    """Create one zip bundling several folders under optional sub-paths.
+
+    ``folders`` is an iterable of ``(arcdir, folder)`` pairs: each folder's
+    files are added at the archive root when ``arcdir`` is falsy, or nested
+    under ``arcdir/`` otherwise (used to keep a split deploy's main and
+    ``_NOAUDIO`` folders apart in the same archive). Missing folders are
+    skipped. Returns the path to the ``collection.zip`` in the temp dir.
+    """
     zip_path = Path(tempfile.gettempdir()) / _ARCHIVE_NAME
     with zipfile.ZipFile(zip_path, "w") as archive:
-        for path in Path(input_folder).iterdir():
-            if path.is_file():
-                archive.write(path, arcname=path.name)
+        for arcdir, folder in folders:
+            folder = Path(folder)
+            if not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                if path.is_file():
+                    arcname = f"{arcdir}/{path.name}" if arcdir else path.name
+                    archive.write(path, arcname=arcname)
     return str(zip_path)

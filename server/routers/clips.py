@@ -217,6 +217,27 @@ def list_clips(media_id: int, dataset_id: int | None = None) -> dict:
     return {"clips": payloads}
 
 
+@router.get("/config/dataset/{dataset_id}")
+def dataset_config(dataset_id: int) -> dict:
+    """Return the profile a dataset's videos share (or ``mixed``).
+
+    Backs the Caption grid's "Target fps — all videos" bar; ``videos`` is 0
+    for a dataset with none, which is when the bar is not shown at all.
+    """
+    return store.dataset_video_config(dataset_id)
+
+
+@router.post("/config/dataset/{dataset_id}")
+def set_dataset_config(dataset_id: int, body: ClipConfigBody) -> dict:
+    """Set one training profile on every video of a dataset at once.
+
+    The bulk form of :func:`set_config`, for datasets whose videos all train
+    the same model. Existing clips keep the fps they were cut at until they
+    are re-edited, exactly as for a single video.
+    """
+    return store.set_dataset_video_config(dataset_id, body.mode, body.fps)
+
+
 @router.post("/config/{media_id}")
 def set_config(media_id: int, body: ClipConfigBody) -> dict:
     """Set a video's training profile (Wan / LTX / custom and target fps).

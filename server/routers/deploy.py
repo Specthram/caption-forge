@@ -8,7 +8,7 @@ from server.schemas import DeployBody, DeployMediaBody
 from src import deploy as deploy_engine
 from src import sqlite_store as store
 from src import storage, wm_compose
-from src.zip import create_zip_archive
+from src.zip import create_multi_zip_archive
 
 router = APIRouter(prefix="/api/deploy", tags=["deploy"])
 
@@ -124,11 +124,27 @@ def undeploy_dataset(body: DeployBody) -> dict:
 
 @router.get("/zip")
 def download_zip(dataset_id: int) -> FileResponse:
-    """Zip the dataset's current deploy folder and stream it back."""
+    """Zip the dataset's current deploy folder(s) and stream them back.
+
+    A split deploy keeps its main and ``_NOAUDIO`` folders as separate
+    sub-directories inside the one archive.
+    """
     folder = deploy_engine.dataset_deploy_dir(dataset_id)
-    if folder is None or not folder.is_dir():
+    if folder is None:
         raise HTTPException(status_code=400, detail="nothing deployed")
-    archive = create_zip_archive(str(folder))
+    noaudio = deploy_engine.noaudio_deploy_dir(dataset_id)
+    parts = []
+    if folder.is_dir():
+        parts.append((folder.name, folder))
+    if noaudio is not None and noaudio.is_dir():
+        parts.append((noaudio.name, noaudio))
+    if not parts:
+        raise HTTPException(status_code=400, detail="nothing deployed")
+    # A lone main folder keeps its files at the archive root (unchanged
+    # behavior); the split case nests each folder under its own name.
+    if len(parts) == 1:
+        parts = [(None, parts[0][1])]
+    archive = create_multi_zip_archive(parts)
     return FileResponse(
         archive,
         media_type="application/zip",

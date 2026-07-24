@@ -22,6 +22,7 @@ from pathlib import Path
 from src.constants import (
     DEFAULT_CONFIG_DIR,
     DEFAULT_MODELS_DIR,
+    DEFAULT_VIDEO_PROMPT,
     SETTINGS_FILENAME,
     USER_CONFIG_DIR,
     USER_MODELS_DIR,
@@ -178,16 +179,38 @@ def load_model_config(model_type: str) -> dict:
 def load_prompts(model_type: str) -> dict:
     """Return the merged prompts for one model type.
 
-    Title to entry, default overlaid by user. Empty if no config file exists.
+    Title to entry, default overlaid by user. Every entry carries both
+    prompts: ``prompt`` (photos) and ``video_prompt`` (clips and video
+    aliases); an entry that never got a video prompt — every built-in one
+    until the user edits it — reads the factory text
+    (:data:`src.constants.DEFAULT_VIDEO_PROMPT`). Empty if no config file
+    exists.
     """
-    return load_model_config(model_type).get("prompts", {})
+    prompts = load_model_config(model_type).get("prompts", {})
+    return {
+        title: {
+            **entry,
+            "video_prompt": str(entry.get("video_prompt") or "").strip()
+            or DEFAULT_VIDEO_PROMPT,
+        }
+        for title, entry in prompts.items()
+    }
 
 
-def save_user_prompt(model_type: str, title: str, prompt: str) -> None:
-    """Add or update one prompt in the user layer, preserving its settings."""
+def save_user_prompt(
+    model_type: str, title: str, prompt: str, video_prompt: str = ""
+) -> None:
+    """Add or update one preset in the user layer, preserving its settings.
+
+    Both texts travel with the preset: ``prompt`` is applied to photos,
+    ``video_prompt`` to video clips.
+    """
     path = _user_model_path(model_type)
     data = _read_json(path)
-    data.setdefault("prompts", {})[title] = {"prompt": prompt}
+    data.setdefault("prompts", {})[title] = {
+        "prompt": prompt,
+        "video_prompt": video_prompt,
+    }
     _write_json(path, data)
 
 
@@ -221,14 +244,17 @@ def delete_user_prompt(model_type: str, title: str) -> bool:
 def migrate_legacy_layout() -> None:
     """Upgrade the pre-``models/`` user layer to the current layout.
 
-    Idempotent, safe on every startup. Two legacy shapes upgraded in place:
+    Idempotent, safe on every startup. Three legacy shapes upgraded in place:
     (1) ``config/user/prompts/*.json`` folded into
     ``config/user/models/<type>.json`` under ``prompts``; (2) the global
     ``selected_prompts`` map moved into each type's
-    ``settings.selected_prompt`` and dropped from settings.
+    ``settings.selected_prompt`` and dropped from settings; (3) the global
+    video-captioning settings split into the model profiles (frame sampling)
+    and the prompt presets (video prompt).
     """
     _migrate_user_prompt_files()
     _migrate_selected_prompts()
+    _migrate_video_settings()
 
 
 def _migrate_user_prompt_files() -> None:
@@ -260,3 +286,72 @@ def _migrate_selected_prompts() -> None:
         set_user_model_setting(model_type, "selected_prompt", title)
     user_settings.pop("selected_prompts", None)
     save_user_settings(user_settings)
+
+
+_LEGACY_VIDEO_KEYS = (
+    "video_fps",
+    "video_max_seconds",
+    "video_resolution",
+    "video_prompt",
+)
+
+
+def _migrate_video_settings() -> None:
+    """Split the global video-captioning settings into profiles + presets.
+
+    The frame-sampling trio lands on every stored model profile that has no
+    per-profile values yet, and a customized global video prompt becomes each
+    preset's ``video_prompt`` (written into the user layer, so a built-in
+    keeps its default image prompt). The legacy keys are then dropped: they
+    are read nowhere else.
+    """
+    user_settings = read_user_settings()
+    legacy = {
+        key: user_settings[key]
+        for key in _LEGACY_VIDEO_KEYS
+        if key in user_settings
+    }
+    if not legacy:
+        return
+    _seed_profile_sampling(legacy)
+    _seed_preset_video_prompt(str(legacy.get("video_prompt") or "").strip())
+    for key in _LEGACY_VIDEO_KEYS:
+        user_settings.pop(key, None)
+    save_user_settings(user_settings)
+
+
+def _seed_profile_sampling(legacy: dict) -> None:
+    """Back-fill the legacy sampling values into every stored profile."""
+    mapping = (
+        ("vid_fps", "video_fps"),
+        ("vid_secs", "video_max_seconds"),
+        ("vid_res", "video_resolution"),
+    )
+    store = load_model_profiles()
+    profiles = store.get("profiles")
+    if not isinstance(profiles, list):
+        return
+    for profile in profiles:
+        for field, key in mapping:
+            if key in legacy and field not in profile:
+                profile[field] = legacy[key]
+    save_model_profiles(store)
+
+
+def _seed_preset_video_prompt(video_prompt: str) -> None:
+    """Give every preset of every model type the legacy video prompt."""
+    if not video_prompt or video_prompt == DEFAULT_VIDEO_PROMPT:
+        return
+    types = {path.stem for path in DEFAULT_MODELS_DIR.glob("*.json")}
+    types |= {path.stem for path in USER_MODELS_DIR.glob("*.json")}
+    for model_type in sorted(types):
+        titles = load_model_config(model_type).get("prompts", {})
+        if not titles:
+            continue
+        path = _user_model_path(model_type)
+        data = _read_json(path)
+        prompts = data.setdefault("prompts", {})
+        for title in titles:
+            entry = prompts.setdefault(title, {})
+            entry.setdefault("video_prompt", video_prompt)
+        _write_json(path, data)

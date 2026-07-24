@@ -17,6 +17,7 @@ from src import clips
 from src import deploy
 from src import sqlite_store as store
 from src import storage
+from src.settings import MAX_VIDEO_FPS, MIN_VIDEO_FPS, VIDEO_FPS_STEP
 
 # The fixture source: 20 s of a 640x360 test pattern at 30 fps, with audio.
 SOURCE_SECONDS = 20
@@ -529,3 +530,190 @@ class TestCaptionSampling:
             frames[0].height * SOURCE_SIZE[0] / SOURCE_SIZE[1], abs=2
         )
         assert meta["width"] == frames[0].width
+
+
+# The window every rate below is sampled over, in seconds. Short enough to
+# stay well inside the fixture (whether ffmpeg or the OpenCV fallback wrote
+# it), so the window is always a strict excerpt of the file — which is the
+# only case where reading the file instead of the window goes wrong.
+WINDOW = 2.0
+
+# Every rate the profile slider can be set to, derived from the settings
+# bounds rather than a hand-picked list: widening the range widens the sweep.
+_FPS_SWEEP = [
+    MIN_VIDEO_FPS + step * VIDEO_FPS_STEP
+    for step in range(
+        int(round((MAX_VIDEO_FPS - MIN_VIDEO_FPS) / VIDEO_FPS_STEP)) + 1
+    )
+]
+
+
+class TestCaptionSamplingRate:
+    """The playback rate and span transformers derives from the window.
+
+    The native video path hands the processor a ``VideoMetadata``; the model's
+    temporal encoding comes from ``sampled_fps`` (frames per second of the
+    sampled video) and its frame labels from ``timestamps``. Both are computed
+    from the *window* that was sampled — describing the whole source file
+    instead stretches a short excerpt into minutes of apparent footage.
+
+    Every rate on the slider is swept, not a few round ones: the invariants
+    below must hold at 0.5 fps and at 25 fps alike.
+    """
+
+    def _metadata(self, scenario, fps, seconds=2.0, segment=None):
+        """Return the ``VideoMetadata`` the native captioner would build."""
+        # pylint: disable=import-outside-toplevel  # torch is a heavy import.
+        from transformers.video_utils import VideoMetadata
+
+        from src.captioner import _sample_video_frames
+
+        _frames, _ts, meta = _sample_video_frames(
+            str(scenario["source"]), fps, seconds, segment
+        )
+        return VideoMetadata(
+            total_num_frames=meta["total"],
+            fps=meta["src_fps"],
+            width=meta["width"],
+            height=meta["height"],
+            duration=meta["duration"],
+            video_backend="opencv",
+            frames_indices=meta["indices"],
+        )
+
+    def test_inferred_clip_length_is_the_window_at_every_rate(self, scenario):
+        """``frames / sampled_fps`` is the window, whatever the rate.
+
+        This is the length the model infers from what it is handed, and it
+        must not move when only the sampling density does. Reading the source
+        file's frame count instead of the window's returned the *file's*
+        length here — a 2s excerpt of a 20s take looked like 20s of footage.
+        """
+        for fps in _FPS_SWEEP:
+            metadata = self._metadata(scenario, fps)
+
+            inferred = len(metadata.frames_indices) / metadata.sampled_fps
+            assert inferred == pytest.approx(WINDOW, rel=0.05), f"at {fps} fps"
+
+    def test_timestamps_span_the_window_at_every_rate(self, scenario):
+        """Changing the sampling rate never changes the clip's length."""
+        for fps in _FPS_SWEEP:
+            metadata = self._metadata(scenario, fps)
+            stamps = metadata.timestamps
+
+            assert stamps[0] == pytest.approx(0.0, abs=0.05), f"at {fps} fps"
+            assert stamps[-1] == pytest.approx(
+                WINDOW, abs=0.1
+            ), f"at {fps} fps"
+            assert metadata.duration == pytest.approx(
+                WINDOW, abs=0.1
+            ), f"at {fps} fps"
+
+    def test_denser_sampling_only_adds_frames(self, scenario):
+        """Raising the rate raises the frame count, never the clip length.
+
+        Monotonic until the source saturates (it cannot yield more frames
+        than it holds), which is where the counts plateau.
+        """
+        counts = [
+            len(self._metadata(scenario, fps).frames_indices)
+            for fps in _FPS_SWEEP
+        ]
+
+        assert counts == sorted(counts)
+        assert counts[-1] > counts[0]
+
+    def test_a_segment_is_labelled_from_its_own_start(self, scenario):
+        """An alias reads 0..span, like the prompt's timing sentence says."""
+        segment = {"range": {"start": 2.0, "end": 4.0}}
+
+        for fps in _FPS_SWEEP:
+            metadata = self._metadata(scenario, fps, 60.0, segment)
+
+            stamps = metadata.timestamps
+            assert stamps[0] == pytest.approx(0.0, abs=0.05), f"at {fps} fps"
+            assert stamps[-1] == pytest.approx(
+                WINDOW, abs=0.1
+            ), f"at {fps} fps"
+
+
+class TestBulkVideoConfig:
+    """One training profile applied to every video of a dataset."""
+
+    @staticmethod
+    def _image(tmp_path, name="still.png"):
+        """Ingest a small image so the dataset is not videos-only."""
+        # pylint: disable=import-outside-toplevel  # Only needed here.
+        from PIL import Image
+
+        path = tmp_path / name
+        Image.new("RGB", (8, 8), (1, 2, 3)).save(path)
+        return store.ingest_file(str(path))[0]
+
+    def test_only_videos_are_counted(self, scenario, tmp_path):
+        """Images are never part of the bulk target — the count skips them."""
+        store.add_media_ids_to_dataset(
+            scenario["dataset_id"], [self._image(tmp_path)]
+        )
+
+        summary = store.dataset_video_config(scenario["dataset_id"])
+
+        assert summary["videos"] == 1
+
+    def test_a_clip_resolves_to_its_source_video(self, scenario):
+        """A video framed into segments is still configured once."""
+        for bounds in ({"start": 1.0, "end": 3.0}, {"start": 5.0, "end": 7.0}):
+            clip_id = store.create_clip(scenario["media_id"], bounds)
+            store.place_clip(scenario["dataset_id"], clip_id, "beside")
+
+        sources = store.dataset_video_sources(scenario["dataset_id"])
+
+        assert sources == [scenario["media_id"]]
+
+    def test_applying_a_preset_moves_every_video(self, scenario):
+        """Picking LTX puts the whole dataset on the 24 fps grid."""
+        summary = store.set_dataset_video_config(scenario["dataset_id"], "ltx")
+
+        assert (summary["mode"], summary["fps"]) == ("ltx", 24.0)
+        config = store.get_video_config(scenario["media_id"])
+        assert (config["mode"], config["fps"], config["mod"]) == (
+            "ltx",
+            24.0,
+            8,
+        )
+
+    def test_a_custom_rate_is_stored_as_given(self, scenario):
+        """Custom carries a free rate rather than a preset's."""
+        summary = store.set_dataset_video_config(
+            scenario["dataset_id"], "custom", 12
+        )
+
+        assert (summary["mode"], summary["fps"]) == ("custom", 12.0)
+
+    def test_divergent_videos_read_as_mixed(self, scenario, tmp_path):
+        """Two videos on different profiles report no shared target."""
+        # Distinct bytes: media are keyed by content hash, so a byte-for-byte
+        # copy would dedupe into the very video already in the dataset.
+        second = tmp_path / "takes" / "other.mp4"
+        second.write_bytes(scenario["source"].read_bytes() + b"\0")
+        other_id = store.ingest_file(str(second))[0]
+        store.add_media_ids_to_dataset(scenario["dataset_id"], [other_id])
+        store.set_video_config(scenario["media_id"], "wan")
+        store.set_video_config(other_id, "ltx")
+
+        summary = store.dataset_video_config(scenario["dataset_id"])
+
+        assert summary["videos"] == 2
+        assert summary["mode"] == "mixed"
+        assert summary["fps"] is None
+
+    def test_existing_clips_keep_the_fps_they_were_cut_at(self, scenario):
+        """The bulk write moves the grid, never already-framed segments."""
+        clip_id = store.create_clip(
+            scenario["media_id"], {"start": 1.0, "end": 3.0}
+        )
+        cut_at = store.clip_spec(clip_id)["fps"]
+
+        store.set_dataset_video_config(scenario["dataset_id"], "ltx")
+
+        assert store.clip_spec(clip_id)["fps"] == cut_at

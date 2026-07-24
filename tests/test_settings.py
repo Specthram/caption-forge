@@ -17,6 +17,7 @@ from src.settings import (
     MIN_GGUF_N_CTX,
     MIN_IMAGE_SIZE,
     MIN_VIDEO_FPS,
+    VIDEO_FPS_STEP,
     clamp_caption_extensions,
     clamp_gguf_n_ctx,
     clamp_image_size,
@@ -60,13 +61,25 @@ class TestClampVideoFps:
         """A value over the maximum is clamped down to it."""
         assert clamp_video_fps("100") == MAX_VIDEO_FPS
 
+    def test_every_slider_step_round_trips(self):
+        """No value the slider can produce is altered by the clamp.
+
+        The captioner's timing guarantees are checked across this same range
+        (see ``tests/test_clips_deploy.py``), so the two must agree on which
+        rates are reachable.
+        """
+        steps = int(round((MAX_VIDEO_FPS - MIN_VIDEO_FPS) / VIDEO_FPS_STEP))
+        for step in range(steps + 1):
+            value = MIN_VIDEO_FPS + step * VIDEO_FPS_STEP
+            assert clamp_video_fps(str(value)) == pytest.approx(value)
+
 
 class TestEstimateVideoFrames:
     """Tests for :func:`estimate_video_frames`."""
 
     def test_includes_the_first_frame(self):
         """The count is fps * seconds + 1 (the frame at t=0 counts)."""
-        assert estimate_video_frames(16, 5) == 81
+        assert estimate_video_frames(8, 5) == 41
         assert estimate_video_frames(2, 5) == 11
 
     def test_accepts_string_inputs(self):
@@ -81,7 +94,7 @@ class TestEstimateVideoFrames:
 
     def test_invalid_input_falls_back_to_defaults(self):
         """Non-numeric inputs fall back to the default fps/seconds."""
-        assert estimate_video_frames("abc", "xyz") == 11
+        assert estimate_video_frames("abc", "xyz") == 13
 
 
 class TestClampGgufNCtx:

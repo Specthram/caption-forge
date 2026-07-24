@@ -24,6 +24,7 @@ import type {
   CaptionGroundingResponse,
   CaptionReplaceCount,
   CaptionScoreReport,
+  DatasetVideoConfig,
   ClipMode,
   ClipRange,
   ClipSource,
@@ -34,6 +35,7 @@ import type {
   CropRect,
   CropSource,
   DatasetInfo,
+  DatasetMediaCounts,
   FileListing,
   FolderListing,
   FolderMapping,
@@ -108,6 +110,19 @@ export function useDatasets() {
   return useQuery({
     queryKey: ["datasets"],
     queryFn: () => api.get<{ datasets: DatasetInfo[] }>("/datasets"),
+  });
+}
+
+/**
+ * How many photos and clips a dataset links — the Image / Video prompt tab
+ * badges. Two COUNT queries, no paging.
+ */
+export function useDatasetMediaCounts(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["dataset-media-counts", datasetId],
+    queryFn: () =>
+      api.get<DatasetMediaCounts>(`/datasets/${datasetId}/media/counts`),
+    enabled: datasetId != null,
   });
 }
 
@@ -836,7 +851,10 @@ export interface GenerateVars {
   caption_type: string;
   media_ids: number[] | null;
   exclude_ids: number[] | null;
+  /** The preset's image prompt — applied to photos. */
   prompt: string;
+  /** The preset's video prompt — applied to clips and virtual aliases. */
+  video_prompt: string;
   /** Captioner profile: generation params come from it (lazy-swapped). */
   profile_id: number | null;
   seed: number | null;
@@ -1212,6 +1230,7 @@ export function useSavePrompt() {
       model_type: string;
       title: string;
       prompt: string;
+      video_prompt: string;
     }) => api.post("/prompts", vars),
     onSuccess: (_data, vars) =>
       client.invalidateQueries({
@@ -1489,6 +1508,37 @@ export function useDeleteClip() {
   });
 }
 
+/** The profile a dataset's videos share, or how they diverge. */
+export function useDatasetVideoConfig(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["dataset-video-config", datasetId],
+    queryFn: () =>
+      api.get<DatasetVideoConfig>(`/clips/config/dataset/${datasetId}`),
+    enabled: datasetId != null,
+  });
+}
+
+/** Apply one training profile to every video of a dataset at once. */
+export function useSetDatasetVideoConfig() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      mode?: ClipMode;
+      fps?: number;
+    }) =>
+      api.post<DatasetVideoConfig>(
+        `/clips/config/dataset/${vars.dataset_id}`,
+        { mode: vars.mode ?? null, fps: vars.fps ?? null },
+      ),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["dataset-video-config"] });
+      client.invalidateQueries({ queryKey: ["clip-source"] });
+      client.invalidateQueries({ queryKey: ["clips"] });
+    },
+  });
+}
+
 /** Set a video's training profile (Wan / LTX / custom and its target fps). */
 export function useSetVideoConfig() {
   const client = useQueryClient();
@@ -1602,11 +1652,13 @@ export function useUpdateDataset() {
       name?: string;
       deploy_name?: string;
       deploy_resolution?: number;
+      deploy_split_audio?: boolean;
     }) =>
       api.post(`/datasets/${vars.id}`, {
         name: vars.name ?? null,
         deploy_name: vars.deploy_name ?? null,
         deploy_resolution: vars.deploy_resolution ?? null,
+        deploy_split_audio: vars.deploy_split_audio ?? null,
       }),
     onSuccess: invalidate,
   });

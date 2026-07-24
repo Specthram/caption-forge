@@ -12,6 +12,7 @@ from src import (
     siglip_grounding,
     storage,
 )
+from src.constants import DEFAULT_VIDEO_PROMPT
 from src.media import is_video_file
 
 
@@ -145,16 +146,33 @@ def _review_all(progress: Progress, params, keys) -> int:
     return result.get("findings", 0)
 
 
+def _video_sampling(profile: dict | None) -> captioner.VideoSampling:
+    """Return the profile's frame sampling (factory values without one).
+
+    A profile stored before the sampling moved onto profiles carries none of
+    the three fields until it is next saved, so each one falls back to the
+    factory value rather than raising.
+    """
+    if not profile:
+        return captioner.VideoSampling()
+    factory = captioner.VideoSampling()
+    return captioner.VideoSampling(
+        fps=profile.get("vid_fps") or factory.fps,
+        seconds=profile.get("vid_secs") or factory.seconds,
+        resolution=profile.get("vid_res") or factory.resolution,
+    )
+
+
 def _caption_one(
     path: str, params, seed: int, profile: dict | None, segment=None
 ) -> str:
     """Caption one media file (video vs image dispatch).
 
     Generation params come from the captioner ``profile`` when the job
-    carries one, else from the request's legacy fields. Videos read their
-    fps / seconds / frame prompt from Settings inside
-    :func:`src.captioner.generate_captions_for_video` (the profile image
-    resolution is image-only), so only the shared parameters are passed.
+    carries one, else from the request's legacy fields. The prompt is routed
+    by media type — the active preset ships both, and a photo gets
+    ``prompt`` where a clip gets ``video_prompt`` — and a video's frame
+    sampling comes from the profile (the image resolution is image-only).
 
     ``segment`` is set when the media is a *video alias*: its path is the
     whole source video, so without the segment the caption would describe
@@ -165,11 +183,12 @@ def _caption_one(
     if is_video_file(path):
         return captioner.generate_captions_for_video(
             path,
-            params.prompt,
+            params.video_prompt.strip() or DEFAULT_VIDEO_PROMPT,
             temperature,
             seed,
             think_mode=think_mode,
             segment=segment,
+            sampling=_video_sampling(profile),
         )
     return captioner.generate_caption(
         path,

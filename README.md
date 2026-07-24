@@ -30,6 +30,11 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   grounding, zero-reference caption scoring, and a dataset-wide **search &
   replace** that previews how many captions a term hits before rewriting them
   (each edit lands as a new revision, so it stays reversible).
+- **One preset, two prompts** — every prompt preset carries an image prompt
+  and a video prompt, and each file is routed to the right one at run time
+  (photos → image prompt, clips and video aliases → video prompt). How a clip
+  is sampled (fps, seconds, frame resolution) belongs to the model profile,
+  so a video-tuned model keeps its own settings.
 - **Rule-based review** — a **Review** sub-tab where a judge model (chosen
   independently from the captioner) checks each caption against plain-language
   rules per dataset (deterministic, text-only, or vision). Every proposed fix
@@ -49,8 +54,12 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   trainer accepts (`4n+1` for Wan at 16 fps, `8n+1` for LTX at 24 fps). The
   segment is a captionable sample of its own — the VLM reads frames from inside
   it — and ffmpeg trims, crops and scales it into the deploy folder at deploy
-  time (480 short side for Wan, 512 for LTX).
-- **Deploy** — Copy your dataset in your training tool, export it as zip.
+  time (480 short side for Wan, 512 for LTX). A **Target fps — all videos** bar
+  above the Caption grid puts every video of the dataset on one profile at
+  once, instead of setting the rate clip by clip.
+- **Deploy** — Copy your dataset in your training tool, export it as zip. An
+  optional per-dataset toggle splits silent videos into a `<name>_NOAUDIO`
+  sibling folder (both folders ride along in the .zip).
 
 Everything is stored in a single SQLite database under `database/`; media
 files are referenced in place, never duplicated.

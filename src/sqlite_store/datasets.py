@@ -71,6 +71,7 @@ def update_dataset(
     description: str = None,
     deploy_name: str = None,
     deploy_resolution: int = None,
+    deploy_split_audio: bool = None,
 ) -> None:
     """Update a dataset's fields (and its ``updated_at``).
 
@@ -78,6 +79,8 @@ def update_dataset(
     value is stored as NULL, meaning "use the dataset name".
     ``deploy_resolution`` is the deploy resize target in pixels (the shortest
     image side); ``0`` disables resizing (media deployed verbatim).
+    ``deploy_split_audio`` routes silent videos to a ``_NOAUDIO`` sibling
+    folder at deploy time (see :func:`src.deploy.deploy_dataset`).
     """
     fields, params = [], []
     if name is not None:
@@ -92,6 +95,9 @@ def update_dataset(
     if deploy_resolution is not None:
         fields.append("deploy_resolution = ?")
         params.append(max(0, int(deploy_resolution)))
+    if deploy_split_audio is not None:
+        fields.append("deploy_split_audio = ?")
+        params.append(int(bool(deploy_split_audio)))
     if not fields:
         return
     fields.append("updated_at = datetime('now')")

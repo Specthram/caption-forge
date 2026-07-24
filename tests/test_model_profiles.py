@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src import config, model_profiles
 from src.model_registry import hf_config_for
+from src.settings import MAX_VIDEO_FPS
 
 _DEFAULT_HF_NAMES = [
     "Qwen3-VL-2B-Instruct",
@@ -420,3 +421,49 @@ class TestHfProfiles:
         # A second read neither duplicates nor re-adds.
         again = model_profiles.list_profiles()["profiles"]
         assert len(again) == len(data["profiles"])
+
+
+class TestVideoSampling:
+    """The frame sampling that replaced the global video settings."""
+
+    def test_defaults_and_clamping(self, tmp_path):
+        """A new profile ships the factory sampling; input is clamped."""
+        profile = model_profiles.create_profile(
+            {"file": "Qwen3-VL-8B-Q8_0.gguf", "dir": str(tmp_path)}
+        )
+        assert (profile["vid_fps"], profile["vid_secs"]) == (2.0, 6)
+        assert profile["vid_res"] == 448
+
+        clamped = model_profiles.update_profile(
+            profile["id"],
+            {"vid_fps": 99, "vid_secs": 0, "vid_res": 300},
+        )
+        assert clamped["vid_fps"] == MAX_VIDEO_FPS  # slider ceiling
+        assert clamped["vid_secs"] == 1  # floor
+        assert clamped["vid_res"] == 320  # snapped to the 64 step
+
+    def test_survives_a_partial_update(self, tmp_path):
+        """An update touching other fields keeps the stored sampling."""
+        profile = model_profiles.create_profile(
+            {"file": "Qwen3-VL-8B-Q8_0.gguf", "dir": str(tmp_path)}
+        )
+        model_profiles.update_profile(profile["id"], {"vid_fps": 4})
+        renamed = model_profiles.update_profile(
+            profile["id"], {"name": "renamed"}
+        )
+        assert renamed["vid_fps"] == 4.0
+
+    def test_a_pre_sampling_profile_is_backfilled_on_read(self):
+        """A profile predating the sampling reads the factory values."""
+        config.save_model_profiles(
+            {
+                "profiles": [{"id": 1, "name": "old", "source": "local"}],
+                "active_id": 1,
+                "judge_id": 1,
+                "next_id": 2,
+                "defaults_seeded": True,
+            }
+        )
+        profile = model_profiles.get_profile(1)
+        assert (profile["vid_fps"], profile["vid_secs"]) == (2.0, 6)
+        assert profile["vid_res"] == 448

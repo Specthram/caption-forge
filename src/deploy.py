@@ -85,6 +85,63 @@ def dataset_deploy_dir(dataset_id: int) -> Path | None:
     return root / _sanitize_name(dataset["deploy_name"] or dataset["name"])
 
 
+def _noaudio_dir(main_dir: Path) -> Path:
+    """Return the ``_NOAUDIO`` sibling folder of a dataset's deploy dir."""
+    return main_dir.with_name(main_dir.name + "_NOAUDIO")
+
+
+def noaudio_deploy_dir(dataset_id: int) -> Path | None:
+    """Return a dataset's ``_NOAUDIO`` deploy folder, or None when unavailable.
+
+    The sibling of :func:`dataset_deploy_dir` that a split deploy fills with
+    the dataset's silent videos.
+    """
+    main = dataset_deploy_dir(dataset_id)
+    return None if main is None else _noaudio_dir(main)
+
+
+def deploy_split_audio(dataset_id: int) -> bool:
+    """Return whether the dataset splits silent videos into ``_NOAUDIO``."""
+    dataset = store.get_dataset(dataset_id)
+    if dataset is None:
+        return False
+    try:
+        return bool(dataset["deploy_split_audio"])
+    except (KeyError, IndexError):
+        return False
+
+
+def _video_has_audio(item: dict) -> bool:
+    """Return whether a video item deploys with an audio track.
+
+    A muted clip is rendered ``-an`` (see :func:`src.clips.render`), so it is
+    silent regardless of its source. Otherwise the source video is probed;
+    anything unreadable is treated as *having* audio, so an undetectable
+    video stays in the main folder rather than being quietly set aside.
+    """
+    clip = item.get("clip")
+    if clip and clip.get("mute"):
+        return False
+    path = item.get("path")
+    if not path:
+        return True
+    # pylint: disable=import-outside-toplevel  # ffmpeg-backed, video only.
+    from src import clips
+
+    return bool(clips.probe(path).get("has_audio", True))
+
+
+def _target_dir(main_dir: Path, item: dict, split: bool) -> Path:
+    """Return the folder an item deploys into (main, or ``_NOAUDIO``).
+
+    Only silent videos are diverted, and only when ``split`` is on; images
+    and videos that carry audio always stay in the main folder.
+    """
+    if split and item.get("is_video") and not _video_has_audio(item):
+        return _noaudio_dir(main_dir)
+    return main_dir
+
+
 def dataset_deploy_resolution(dataset_id: int) -> int:
     """Return a dataset's deploy resize target (shortest image side, px).
 
@@ -177,13 +234,15 @@ def image_status(
     file_ext: str = "",
     repeats: int = 1,
     wanted: str | None = None,
+    is_video: bool = False,
 ) -> str:
     """Return the deployment state of one media.
 
     ``repeats`` copies must all be present + up to date (no extra) to be
     :data:`GREEN`. ``wanted`` is the pre-resolved caption (trigger prefix
     included) a page painter passes from a bulk read so 40 cards don't each
-    re-query; None resolves it here. Returns :data:`NONE`/:data:`WHITE`/
+    re-query; None resolves it here. ``is_video`` lets a silent video be
+    found in the ``_NOAUDIO`` folder too. Returns :data:`NONE`/:data:`WHITE`/
     :data:`RED`/:data:`ORANGE`/:data:`GREEN`.
     """
     deploy_dir = dataset_deploy_dir(dataset_id)
@@ -191,14 +250,34 @@ def image_status(
         return NONE
     if hidden:
         return WHITE
-    if not (deploy_dir / _image_name(sha256, file_ext)).exists():
+    # A silent video may sit in the ``_NOAUDIO`` sibling. The status is
+    # audio-agnostic (never probes): the media is located by where its file
+    # actually is, so a page paint stays a few disk stats, not an ffprobe.
+    image_name = _image_name(sha256, file_ext)
+    dirs = _status_dirs(deploy_dir, is_video)
+    hosts = [folder for folder in dirs if (folder / image_name).exists()]
+    if not hosts:
         return RED
+    if len(hosts) > 1:
+        # The same media deployed to both folders — a stale leftover.
+        return ORANGE
     if wanted is None:
         wanted = _wanted_caption(dataset_id, key, ext)
     in_sync = _copies_in_sync(
-        deploy_dir, wanted, sha256, file_ext, _repeats(repeats)
+        hosts[0], wanted, sha256, file_ext, _repeats(repeats)
     )
     return GREEN if in_sync else ORANGE
+
+
+def _status_dirs(deploy_dir: Path, is_video: bool) -> list:
+    """Return the folders a media's deployed copy could occupy.
+
+    Images only ever land in the main folder; a video could also be in the
+    ``_NOAUDIO`` sibling when the dataset splits by audio.
+    """
+    if is_video:
+        return [deploy_dir, _noaudio_dir(deploy_dir)]
+    return [deploy_dir]
 
 
 def _copies_in_sync(
@@ -250,41 +329,54 @@ def dataset_status(dataset_id: int, items: list, captions=None) -> str:
     deploy_dir = dataset_deploy_dir(dataset_id)
     if deploy_dir is None:
         return NONE
-    # One folder listing for every per-item existence test below (a stat per
-    # copy adds up on a large dataset). A missing folder means nothing is
-    # deployed, same as an empty one.
-    try:
-        present = set(os.listdir(deploy_dir))
-    except OSError:
-        present = set()
-    if not present:
+    # One folder listing per deploy folder for every per-item existence test
+    # below (a stat per copy adds up on a large dataset). Both the main folder
+    # and the ``_NOAUDIO`` sibling are listed; a missing folder means nothing
+    # is deployed there, same as an empty one.
+    noaudio_dir = _noaudio_dir(deploy_dir)
+    present_by = {
+        deploy_dir: _listdir(deploy_dir),
+        noaudio_dir: _listdir(noaudio_dir),
+    }
+    if not (present_by[deploy_dir] or present_by[noaudio_dir]):
         return RED
 
     prefix = store.triggerword_prefix(dataset_id)
     for item in items:
         image_name = _image_name(item["sha256"], item.get("file_ext", ""))
+        dirs = _status_dirs(deploy_dir, item.get("is_video", False))
+        hosts = [d for d in dirs if image_name in present_by[d]]
         if item["hidden"] or item.get("missing"):
-            # An excluded media (hidden or missing) must be absent to be in
-            # sync.
-            if image_name in present:
+            # An excluded media (hidden or missing) must be absent everywhere.
+            if hosts:
                 return ORANGE
             continue
-        if image_name not in present:
+        # Present in exactly one folder, and nowhere else (a stray in the
+        # other folder is out of sync just like a missing copy).
+        if len(hosts) != 1:
             return ORANGE
         if captions is not None and item["key"] in captions:
             wanted = f"{prefix}{captions[item['key']]}"
         else:
             wanted = _wanted_caption(dataset_id, item["key"], item["ext"])
         if not _copies_in_sync(
-            deploy_dir,
+            hosts[0],
             wanted,
             item["sha256"],
             item.get("file_ext", ""),
             _repeats(item.get("repeats", 1)),
-            present,
+            present_by[hosts[0]],
         ):
             return ORANGE
     return GREEN
+
+
+def _listdir(folder: Path) -> set:
+    """Return the set of file names in ``folder`` (empty when absent)."""
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
 
 
 def badge_html(status: str) -> str:
@@ -314,13 +406,21 @@ def deploy_dataset(dataset_id: int, items: list) -> dict:
             "No deploy folder configured — set a deploy directory in Settings."
         )
     deploy_dir.mkdir(parents=True, exist_ok=True)
+    split = deploy_split_audio(dataset_id)
 
-    keep = set()
+    # Files to keep, per target folder. The ``_NOAUDIO`` sibling always gets
+    # an (empty by default) entry so it is pruned back to nothing when the
+    # split is off — clearing anything a previous split deploy left there.
+    noaudio_dir = _noaudio_dir(deploy_dir)
+    keep_by_dir = {deploy_dir: set(), noaudio_dir: set()}
     copied = 0
     written = 0
     for item in items:
         if item["hidden"] or item.get("missing") or not item.get("path"):
             continue
+        target = _target_dir(deploy_dir, item, split)
+        target.mkdir(parents=True, exist_ok=True)
+        keep = keep_by_dir[target]
         caption = _wanted_caption(dataset_id, item["key"], item["ext"])
         for index in range(_repeats(item.get("repeats", 1))):
             image_name = _image_name(
@@ -330,11 +430,14 @@ def deploy_dataset(dataset_id: int, items: list) -> dict:
             keep.add(image_name)
             keep.add(caption_name)
             written += _sync_copy(
-                deploy_dir, item, image_name, caption_name, caption
+                target, item, image_name, caption_name, caption
             )
         copied += 1
 
-    removed = _prune(deploy_dir, keep)
+    removed = _prune(deploy_dir, keep_by_dir[deploy_dir])
+    if noaudio_dir.is_dir():
+        removed += _prune(noaudio_dir, keep_by_dir[noaudio_dir])
+        _rmdir_if_empty(noaudio_dir)
     return {
         "copied": copied,
         "written": written,
@@ -365,25 +468,28 @@ def deploy_media(dataset_id: int, item: dict) -> dict:
             "folder": str(deploy_dir),
             "deployed": False,
         }
-    deploy_dir.mkdir(parents=True, exist_ok=True)
+    split = deploy_split_audio(dataset_id)
+    target = _target_dir(deploy_dir, item, split)
+    target.mkdir(parents=True, exist_ok=True)
     caption = _wanted_caption(dataset_id, item["key"], item["ext"])
     repeats = _repeats(item.get("repeats", 1))
+    file_ext = item.get("file_ext", "")
     written = 0
     for index in range(repeats):
-        image_name = _image_name(
-            item["sha256"], item.get("file_ext", ""), index
-        )
+        image_name = _image_name(item["sha256"], file_ext, index)
         caption_name = _caption_name(item["sha256"], index)
-        written += _sync_copy(
-            deploy_dir, item, image_name, caption_name, caption
-        )
-    removed = _prune_media_extras(
-        deploy_dir, item["sha256"], item.get("file_ext", ""), repeats
-    )
+        written += _sync_copy(target, item, image_name, caption_name, caption)
+    removed = _prune_media_extras(target, item["sha256"], file_ext, repeats)
+    # Clear any stale copy the media left in the *other* folder — its audio
+    # state (or the split toggle) may have changed since the last deploy.
+    other = deploy_dir if target != deploy_dir else _noaudio_dir(deploy_dir)
+    if other.is_dir():
+        removed += _prune_media_extras(other, item["sha256"], file_ext, 0)
+        _rmdir_if_empty(other)
     return {
         "written": written,
         "removed": removed,
-        "folder": str(deploy_dir),
+        "folder": str(target),
         "deployed": True,
     }
 
@@ -395,10 +501,13 @@ def undeploy_media(dataset_id: int, sha256: str, file_ext: str = "") -> dict:
     rest untouched. Returns ``{removed, folder}``.
     """
     deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None or not deploy_dir.is_dir():
-        folder = str(deploy_dir) if deploy_dir is not None else ""
-        return {"removed": 0, "folder": folder}
-    removed = _prune_media_extras(deploy_dir, sha256, file_ext, 0)
+    if deploy_dir is None:
+        return {"removed": 0, "folder": ""}
+    removed = 0
+    for folder in (deploy_dir, _noaudio_dir(deploy_dir)):
+        if folder.is_dir():
+            removed += _prune_media_extras(folder, sha256, file_ext, 0)
+    _rmdir_if_empty(_noaudio_dir(deploy_dir))
     return {"removed": removed, "folder": str(deploy_dir)}
 
 
@@ -414,9 +523,11 @@ def undeploy_dataset(dataset_id: int) -> dict:
         raise ValueError(
             "No deploy folder configured — set a deploy directory in Settings."
         )
-    if not deploy_dir.is_dir():
-        return {"removed": 0, "folder": str(deploy_dir)}
-    removed = _prune(deploy_dir, set())
+    removed = 0
+    for folder in (deploy_dir, _noaudio_dir(deploy_dir)):
+        if folder.is_dir():
+            removed += _prune(folder, set())
+    _rmdir_if_empty(_noaudio_dir(deploy_dir))
     return {"removed": removed, "folder": str(deploy_dir)}
 
 
@@ -686,3 +797,16 @@ def _prune(deploy_dir: Path, keep: set) -> int:
             except OSError:
                 pass
     return removed
+
+
+def _rmdir_if_empty(folder: Path) -> None:
+    """Remove ``folder`` when it holds no files (best effort).
+
+    Keeps a now-unused ``_NOAUDIO`` folder from lingering once the split is
+    turned off or its last silent video leaves the dataset.
+    """
+    try:
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    except OSError:
+        pass

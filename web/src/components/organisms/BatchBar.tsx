@@ -43,6 +43,7 @@ export function BatchBar() {
       media_ids: ids,
       exclude_ids: Array.from(gen.locked).map(Number),
       prompt: gen.prompt,
+      video_prompt: gen.promptVid,
       profile_id: profiles.data?.active_id ?? null,
       seed: gen.seed ? Number(gen.seed) : null,
       review_after: gen.reviewAfter,

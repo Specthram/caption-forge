@@ -38,6 +38,12 @@ export interface ModelProfile {
   think: string;
   max_tok: number;
   img_res: number;
+  /** Video frame sampling: fps sampled from the clip (0.5–8). */
+  vid_fps: number;
+  /** Seconds of the clip sampled (frames spread evenly over a longer one). */
+  vid_secs: number;
+  /** Longest side (px) each sampled frame is resized to (256–1024). */
+  vid_res: number;
   /** Prompt preset title last used with the profile (auto-remembered). */
   prompt: string;
   /** HF repo already in the local hub cache (always true for local). */
@@ -94,9 +100,15 @@ export interface ModelStatus {
   device: string;
 }
 
+/**
+ * One preset, two prompts: ``prompt`` is applied to photos and
+ * ``video_prompt`` to video clips and virtual aliases, routed by media type
+ * at generation time.
+ */
 export interface PromptPreset {
   title: string;
   prompt: string;
+  video_prompt: string;
   builtin: boolean;
 }
 
@@ -113,6 +125,14 @@ export interface DatasetInfo {
   count: number;
   deploy_name: string;
   deploy_resolution: number;
+  /** Route silent videos to a `_NOAUDIO` sibling folder at deploy time. */
+  deploy_split_audio: boolean;
+}
+
+/** Photo / clip split of a dataset (the prompt tab badges). */
+export interface DatasetMediaCounts {
+  images: number;
+  videos: number;
 }
 
 /** A crop rectangle, in percentages of the source image. */
@@ -222,6 +242,16 @@ export interface VideoConfig {
   mod: number;
   short_side: number;
   frames: number;
+}
+
+/** What a dataset's videos agree on, for the bulk target-fps bar. */
+export interface DatasetVideoConfig {
+  /** Source videos the bulk control writes to; 0 hides the bar. */
+  videos: number;
+  /** The shared profile key, or "mixed" when they diverge. */
+  mode: ClipMode | "mixed";
+  /** The shared target fps, or null when they diverge. */
+  fps: number | null;
 }
 
 /**
@@ -1399,6 +1429,8 @@ export interface ReviewFinding {
   dataset_id: number;
   caption_type: string;
   key: string;
+  /** Video clip or virtual alias — the wizard previews it with a player. */
+  is_video: boolean;
   /** Pending only: nothing left to apply (fix already subsumed). */
   stale: boolean;
   /** Pending only: the fix overlaps text another accept already changed —

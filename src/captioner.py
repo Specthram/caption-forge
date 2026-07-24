@@ -11,6 +11,7 @@ import io
 import logging
 import re
 import warnings
+from typing import NamedTuple
 
 import cv2
 import numpy as np
@@ -19,15 +20,16 @@ from PIL import Image
 from transformers.video_utils import VideoMetadata
 
 from src import loader
-from src.constants import GEMMA_MAX_IMAGE_SIZE
+from src.constants import (
+    DEFAULT_VIDEO_FPS,
+    DEFAULT_VIDEO_MAX_SECONDS,
+    DEFAULT_VIDEO_RESOLUTION,
+    GEMMA_MAX_IMAGE_SIZE,
+)
 from src.settings import (
     estimate_video_frames,
     get_caption_image_size,
     get_model_max_new_tokens,
-    get_video_fps,
-    get_video_max_seconds,
-    get_video_prompt,
-    get_video_resolution,
 )
 
 logger = logging.getLogger(__name__)
@@ -485,7 +487,32 @@ def _caption_video_gguf(
             }
         )
     content.append({"type": "text", "text": prompt})
-    return _run_gguf_vision(content, temperature, seed, think_mode)
+    try:
+        return _run_gguf_vision(content, temperature, seed, think_mode)
+    except Exception as exc:
+        raise CaptionError(_gguf_video_reason(frames, exc)) from exc
+
+
+def _gguf_video_reason(frames: list, exc: Exception) -> str:
+    """Explain a llama.cpp media failure in terms the user can act on.
+
+    llama.cpp reports a context that cannot hold the clip's frames as an
+    opaque ``mtmd_helper_eval_chunk_single`` failure, so the message names
+    what actually has to change: fewer or smaller frames (the profile's
+    Video sampling), or a bigger GGUF context.
+    """
+    width, height = frames[0].size if frames else (0, 0)
+    try:
+        n_ctx = loader.model.n_ctx()
+    except Exception:  # pylint: disable=broad-exception-caught
+        n_ctx = None
+    context = f"{n_ctx}-token context" if n_ctx else "context"
+    return (
+        f"the model could not read the clip's {len(frames)} frames "
+        f"({width}x{height}) — they do not fit its {context}. Lower "
+        "Sample fps or Seconds sampled (fewer frames), lower Frame res., "
+        f"or raise Context (n_ctx) in the model profile. [{exc}]"
+    )
 
 
 def _caption_gguf_text(
@@ -669,6 +696,20 @@ def generate_text(
 _NATIVE_VIDEO_FAMILIES = ("qwen3", "qwen2.5", "gemma4")
 
 
+class VideoSampling(NamedTuple):
+    """How a clip is turned into frames before it reaches the VLM.
+
+    Carried by the model profile that runs the job (see
+    :mod:`src.model_profiles`): frames are taken at ``fps`` over the first
+    ``seconds`` of the clip — or, for a video alias, over its own in/out
+    points — and each is resized to ``resolution`` px on its longest side.
+    """
+
+    fps: float = DEFAULT_VIDEO_FPS
+    seconds: float = DEFAULT_VIDEO_MAX_SECONDS
+    resolution: int = DEFAULT_VIDEO_RESOLUTION
+
+
 def _video_timing(timestamps: list) -> str:
     """Return a sentence describing the clip's span and pace, or ""."""
     if timestamps and len(timestamps) > 1:
@@ -746,6 +787,11 @@ def _sample_video_frames(
     (``total``/``src_fps``/``indices``/``width``/``height``/``duration``) the
     native path uses to rebuild the trained timestamps. All empty when
     unreadable.
+
+    ``total``, ``indices`` and ``duration`` describe the sampled window, not
+    the source file: ``indices`` count from the window's first frame, so a
+    segment's timestamps read 0, 1, 2… exactly like the prompt's timing
+    sentence claims.
     """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -792,13 +838,20 @@ def _sample_video_frames(
     if not frames:
         return [], [], {}
     width, height = frames[0].size
+    # Everything below describes the sampled *window*, not the source file:
+    # the model is only ever shown the window, and transformers derives both
+    # the frame timestamps (``frames_indices / fps``) and the playback rate
+    # (``len(frames_indices) / total_num_frames * fps``) from these numbers.
+    # Passing the whole file's frame count would divide the rate by the
+    # window's share of the file, stretching a 6s excerpt of a 3min take into
+    # minutes of apparent footage.
     metadata = {
-        "total": total,
+        "total": last_index - first_index + 1,
         "src_fps": float(src_fps) if src_fps and src_fps > 0 else None,
-        "indices": indices,
+        "indices": [idx - first_index for idx in indices],
         "width": width,
         "height": height,
-        "duration": span if segment else duration,
+        "duration": span,
     }
     return frames, timestamps, metadata
 
@@ -816,18 +869,17 @@ def _crop_to_segment(image, segment):
     return image.crop((left, top, right, bottom))
 
 
-def _sampled_resized(video_path: str, segment=None):
+def _sampled_resized(video_path: str, sampling: VideoSampling, segment=None):
     """Sample then resize the clip's frames, or raise when none can be read."""
     frames, timestamps, metadata = _sample_video_frames(
         video_path,
-        get_video_fps(),
-        get_video_max_seconds(),
+        sampling.fps,
+        sampling.seconds,
         segment,
     )
     if not frames:
         raise CaptionError("could not read any frame from the video.")
-    resolution = get_video_resolution()
-    frames = [_resize_to(f, resolution) for f in frames]
+    frames = [_resize_to(f, sampling.resolution) for f in frames]
     return frames, timestamps, metadata
 
 
@@ -838,12 +890,14 @@ def generate_captions_for_video(
     seed: int,
     think_mode: str = "auto",
     segment=None,
+    sampling: VideoSampling | None = None,
 ) -> str:
     """Caption a video, using native video input where the model supports it.
 
-    The UI ``prompt`` is ignored: videos use the dedicated, editable video
-    prompt from Settings (the framing preamble and timing hint are added
-    automatically).
+    ``prompt`` is the active preset's *video* prompt — the caller routes it by
+    media type (photos get the image prompt) — and the framing preamble and
+    timing hint are added automatically. ``sampling`` is the running
+    profile's frame sampling; None falls back to the factory values.
 
     ``segment`` captions a *video alias* instead of the whole file (see
     :func:`src.sqlite_store.clips.clip_spec`): frames are sampled inside its
@@ -855,22 +909,39 @@ def generate_captions_for_video(
     CaptionError
         If the video cannot be read or generation fails.
     """
-    # prompt is part of the shared caption signature but unused for video.
-    # pylint: disable=unused-argument
-    body = get_video_prompt()
+    body = prompt
+    sampling = sampling or VideoSampling()
     fmt = loader.current_format
     family = loader.current_model_type
     try:
         if fmt == "transformers" and family in _NATIVE_VIDEO_FAMILIES:
             return _caption_video_native(
-                video_path, body, temperature, seed, think_mode, segment
+                video_path,
+                body,
+                temperature,
+                seed,
+                think_mode,
+                segment,
+                sampling,
             )
         if fmt in {"transformers", "gguf-vision"}:
             return _caption_video_frames(
-                video_path, body, temperature, seed, think_mode, segment
+                video_path,
+                body,
+                temperature,
+                seed,
+                think_mode,
+                segment,
+                sampling,
             )
         return _caption_video_per_frame(
-            video_path, body, temperature, seed, think_mode, segment
+            video_path,
+            body,
+            temperature,
+            seed,
+            think_mode,
+            segment,
+            sampling,
         )
     except CaptionError:
         raise
@@ -889,9 +960,12 @@ def _caption_video_native(
     seed: int,
     think_mode: str,
     segment=None,
+    sampling: VideoSampling | None = None,
 ) -> str:
     """Caption a clip as a native video (the processor adds the timestamps)."""
-    frames, timestamps, metadata = _sampled_resized(video_path, segment)
+    frames, timestamps, metadata = _sampled_resized(
+        video_path, sampling or VideoSampling(), segment
+    )
     prompt = _compose_video_prompt("native", len(frames), timestamps, body)
 
     video = np.stack([np.asarray(f) for f in frames])
@@ -921,9 +995,12 @@ def _caption_video_frames(
     seed: int,
     think_mode: str,
     segment=None,
+    sampling: VideoSampling | None = None,
 ) -> str:
     """Caption a clip as still frames (Gemma 3/3n transformers or GGUF)."""
-    frames, timestamps, _ = _sampled_resized(video_path, segment)
+    frames, timestamps, _ = _sampled_resized(
+        video_path, sampling or VideoSampling(), segment
+    )
     prompt = _compose_video_prompt("frames", len(frames), timestamps, body)
     if loader.current_format == "gguf-vision":
         return _caption_video_gguf(
@@ -941,6 +1018,7 @@ def _caption_video_per_frame(
     seed: int,
     think_mode: str,
     segment=None,
+    sampling: VideoSampling | None = None,
 ) -> str:
     """Caption each sampled frame independently, prefixed with its time.
 
@@ -951,7 +1029,9 @@ def _caption_video_per_frame(
     CaptionError
         If the video cannot be read or a frame fails to caption.
     """
-    frames, timestamps, _ = _sampled_resized(video_path, segment)
+    frames, timestamps, _ = _sampled_resized(
+        video_path, sampling or VideoSampling(), segment
+    )
     captions = []
     for frame, seconds in zip(frames, timestamps):
         caption = generate_caption(frame, body, temperature, seed, think_mode)

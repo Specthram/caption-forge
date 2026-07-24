@@ -148,9 +148,9 @@ GEMMA_MAX_IMAGE_SIZE = 896
 #     sequence of stills (no native video token).
 #   * Single-image models (Llava): caption each frame independently.
 VIDEO_RESOLUTIONS = [256, 320, 480, 512]
-DEFAULT_VIDEO_RESOLUTION = 256
+DEFAULT_VIDEO_RESOLUTION = 448
 DEFAULT_VIDEO_FPS = 2
-DEFAULT_VIDEO_MAX_SECONDS = 5
+DEFAULT_VIDEO_MAX_SECONDS = 6
 
 # GGUF (llama-cpp) context window. 4096 is plenty for images, but video sends
 # ~256 tokens/frame, so ~15 frames fill 4096; 8192 leaves room for a couple
@@ -159,10 +159,12 @@ DEFAULT_VIDEO_MAX_SECONDS = 5
 # which is bounded by the model itself.
 DEFAULT_GGUF_N_CTX = 8192
 
-# Default editable video prompt: the model-agnostic body of what a video
-# caption should cover. The path-specific preamble (native video vs. stills)
-# and the auto-computed timing hint are prepended at generation time, so this
-# text stays free of format placeholders and is edited in Settings.
+# Factory video prompt: the model-agnostic body of what a video caption
+# should cover. Every prompt preset carries its own video prompt next to its
+# image one; this text fills in for a preset that never got one (all built-in
+# presets, until the user edits them). The path-specific preamble (native
+# video vs. stills) and the auto-computed timing hint are prepended at
+# generation time, so this text stays free of format placeholders.
 DEFAULT_VIDEO_PROMPT = (
     "In one flowing description, cover:\n"
     "- Shot & camera: framing / shot type (close-up, medium, "

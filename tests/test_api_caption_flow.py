@@ -572,3 +572,96 @@ def test_dataset_grid_card_reports_hidden(client):
     assert card["hidden"] is True
     # The flag is what deploy reads to skip the media.
     assert storage.is_hidden(dataset_id, key) is True
+
+
+def test_caption_one_routes_the_prompt_by_media_type(monkeypatch):
+    """Photos get the image prompt, clips the video one + the sampling."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+
+    seen = {}
+    monkeypatch.setattr(
+        captioner,
+        "generate_caption",
+        lambda path, prompt, *args, **kwargs: seen.setdefault("img", prompt),
+    )
+
+    def _video(path, prompt, *args, sampling=None, **kwargs):
+        seen["vid"] = prompt
+        seen["sampling"] = sampling
+        return prompt
+
+    monkeypatch.setattr(captioner, "generate_captions_for_video", _video)
+    params = GenerateBody(
+        dataset_id=1,
+        caption_type="txt",
+        prompt="IMAGE BODY",
+        video_prompt="VIDEO BODY",
+    )
+    profile = {
+        "temp": 0.7,
+        "think": "off",
+        "max_tok": 512,
+        "img_res": 1024,
+        "vid_fps": 4.0,
+        "vid_secs": 8,
+        "vid_res": 512,
+    }
+    generate_runner._caption_one("a.png", params, 1, profile)
+    generate_runner._caption_one("a.mp4", params, 1, profile)
+
+    assert seen["img"] == "IMAGE BODY"
+    assert seen["vid"] == "VIDEO BODY"
+    assert seen["sampling"] == captioner.VideoSampling(4.0, 8, 512)
+
+
+def test_caption_one_falls_back_to_the_factory_video_prompt(monkeypatch):
+    """A request with no video prompt still captions clips sanely."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+    from src.constants import DEFAULT_VIDEO_PROMPT
+
+    seen = {}
+    monkeypatch.setattr(
+        captioner,
+        "generate_captions_for_video",
+        lambda path, prompt, *args, **kwargs: seen.setdefault("vid", prompt),
+    )
+    params = GenerateBody(dataset_id=1, caption_type="txt", prompt="IMAGE")
+    generate_runner._caption_one("a.mp4", params, 1, None)
+
+    assert seen["vid"] == DEFAULT_VIDEO_PROMPT
+
+
+def test_dataset_media_counts_split_photos_and_clips(client):
+    """The prompt-tab badges read one count per media type."""
+    test_client, scenario = client
+    body = test_client.get(
+        f"/api/datasets/{scenario['dataset_id']}/media/counts"
+    ).json()
+    assert body == {"images": 1, "videos": 0}
+
+
+def test_caption_one_survives_a_profile_without_sampling(monkeypatch):
+    """A profile stored before the sampling existed still captions clips."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+
+    seen = {}
+
+    def _video(path, prompt, *args, sampling=None, **kwargs):
+        seen["sampling"] = sampling
+        return "text"
+
+    monkeypatch.setattr(captioner, "generate_captions_for_video", _video)
+    params = GenerateBody(
+        dataset_id=1, caption_type="txt", prompt="I", video_prompt="V"
+    )
+    generate_runner._caption_one(
+        "a.mp4", params, 1, {"temp": 0.7, "think": "off"}
+    )
+
+    assert seen["sampling"] == captioner.VideoSampling()

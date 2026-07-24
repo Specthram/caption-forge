@@ -10,11 +10,19 @@ import { create } from "zustand";
 
 interface CaptionState {
   /**
-   * Prompt text and seed are the only generation params kept here: the
-   * rest (temperature, thinking, image res, max tokens) live on the model
-   * profile (see /api/profiles). Seed "-1" = random each run.
+   * Prompt texts and seed are the only generation params kept here: the
+   * rest (temperature, thinking, image res, max tokens, video sampling)
+   * live on the model profile (see /api/profiles). Seed "-1" = random each
+   * run.
+   *
+   * Both of the active preset's prompts are held at once and both travel
+   * with every generate request: the backend applies `prompt` to photos and
+   * `promptVid` to clips. `promptTab` only picks which one the textarea
+   * shows — it has no run-time effect.
    */
   prompt: string;
+  promptVid: string;
+  promptTab: "img" | "vid";
   seed: string;
   reviewAfter: boolean;
   /** Off = only caption media whose caption is still empty. */
@@ -32,6 +40,8 @@ interface CaptionState {
 
 export const useCaptionStore = create<CaptionState>((set) => ({
   prompt: "",
+  promptVid: "",
+  promptTab: "img",
   seed: "-1",
   reviewAfter: false,
   recaption: true,

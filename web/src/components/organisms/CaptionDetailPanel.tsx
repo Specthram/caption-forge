@@ -508,6 +508,7 @@ function RegenerateButton({
         media_ids: [Number(mediaKey)],
         exclude_ids: null,
         prompt: gen.prompt,
+        video_prompt: gen.promptVid,
         profile_id: profiles.data?.active_id ?? null,
         seed: gen.seed ? Number(gen.seed) : null,
         review_after: gen.reviewAfter,

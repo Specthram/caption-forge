@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS dataset (
     description TEXT,
     deploy_name TEXT,
     deploy_resolution INTEGER NOT NULL DEFAULT 1280,
+    deploy_split_audio INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -829,6 +830,12 @@ def ensure_database(db_path=None):
                 "dataset",
                 "deploy_resolution",
                 "deploy_resolution INTEGER NOT NULL DEFAULT 1280",
+            )
+            _ensure_column(
+                conn,
+                "dataset",
+                "deploy_split_audio",
+                "deploy_split_audio INTEGER NOT NULL DEFAULT 0",
             )
             for column, definition in (
                 ("favorite", "favorite INTEGER NOT NULL DEFAULT 0"),

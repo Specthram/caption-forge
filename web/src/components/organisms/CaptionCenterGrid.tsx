@@ -13,6 +13,7 @@ import { useSelectionStore } from "../../store/selectionStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { Segmented } from "../atoms";
 import { MediaCard } from "../molecules/MediaCard";
+import { VideoFpsBulkBar } from "./VideoFpsBulkBar";
 
 const PAGE_SIZE = 40;
 
@@ -207,6 +208,8 @@ export function CaptionCenterGrid() {
           {total} media
         </span>
       </div>
+
+      <VideoFpsBulkBar datasetId={datasetId} />
 
       <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
         {datasetId == null ? (

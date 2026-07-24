@@ -1,8 +1,9 @@
 /**
  * Model-profile editor — the modal owning everything a profile bundles:
  * weights file (via the server file browser), format, family (auto/manual),
- * mmproj (auto/manual, GGUF vision only) and the generation defaults
- * (temperature, image resolution, max tokens, n_ctx, thinking). The prompt
+ * mmproj (auto/manual, GGUF vision only), the generation defaults
+ * (temperature, image resolution, max tokens, n_ctx, thinking) and the video
+ * frame sampling applied to clips (fps, seconds, frame res). The prompt
  * preset is no longer set here — it is auto-remembered from the last one used
  * in the Caption panel. Delete is a two-step arm; Duplicate reopens the copy
  * as a new profile.
@@ -28,6 +29,9 @@ import { Button, Label, Segmented, Slider } from "../atoms";
 import { ModelFileBrowserModal } from "./ModelFileBrowserModal";
 
 const N_CTX_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+
+/** Rough tokens one sampled video frame costs a GGUF vision model. */
+const GGUF_TOKENS_PER_FRAME = 256;
 
 type Draft = Omit<ModelProfile, "id">;
 
@@ -63,6 +67,9 @@ function draftFrom(profile: ModelProfile | null): Draft {
     think: "auto",
     max_tok: 512,
     img_res: 1024,
+    vid_fps: 2,
+    vid_secs: 6,
+    vid_res: 448,
     prompt: "",
   };
 }
@@ -86,6 +93,14 @@ export function ProfileEditorModal({
   const [autoName, setAutoName] = useState(profile === null);
   const [armed, setArmed] = useState(false);
   const [browse, setBrowse] = useState<"model" | "mmproj" | null>(null);
+
+  // A clip is sent to a GGUF model as N still frames, each worth roughly
+  // GGUF_TOKENS_PER_FRAME tokens: past the profile's context llama.cpp fails
+  // the whole media, so the editor says so before the run does.
+  const videoFrames = Math.round(draft.vid_fps * draft.vid_secs);
+  const contextTight =
+    draft.format === "gguf" &&
+    videoFrames * GGUF_TOKENS_PER_FRAME + draft.max_tok > draft.n_ctx;
 
   const create = useCreateProfile();
   const update = useUpdateProfile();
@@ -532,6 +547,80 @@ export function ProfileEditorModal({
                   ]}
                 />
               </FieldRow>
+            )}
+          </div>
+
+          <div
+            style={{
+              marginTop: 16,
+              paddingTop: 12,
+              borderTop: `1px solid ${colors.border}`,
+              display: "flex",
+              flexDirection: "column",
+              gap: 9,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+              <Label>Video sampling</Label>
+              <span style={{ fontSize: 9.5, color: colors.textFaint }}>
+                frames sent to the VLM for video clips
+              </span>
+            </div>
+            <FieldRow label={`Sample fps · ${draft.vid_fps}`}>
+              <Slider
+                min={0.5}
+                max={25}
+                step={0.5}
+                value={draft.vid_fps}
+                onChange={(vid_fps) => set({ vid_fps })}
+              />
+            </FieldRow>
+            <FieldRow label="Seconds sampled">
+              <div
+                style={{ display: "flex", alignItems: "center", gap: 8 }}
+              >
+                <input
+                  value={String(draft.vid_secs)}
+                  onChange={(event) =>
+                    set({ vid_secs: Number(event.target.value) || 0 })
+                  }
+                  style={{ ...inputStyle, width: 80, fontFamily: font.mono }}
+                />
+                <span style={{ fontSize: 10, color: colors.textFaint }}>
+                  longer clips: frames spread evenly
+                </span>
+              </div>
+            </FieldRow>
+            <FieldRow label={`Frame res. · ${draft.vid_res}px`}>
+              <Slider
+                min={256}
+                max={1024}
+                step={64}
+                value={draft.vid_res}
+                onChange={(vid_res) => set({ vid_res })}
+              />
+            </FieldRow>
+            <div
+              style={{
+                fontSize: 10,
+                fontFamily: font.mono,
+                color: colors.textFaint,
+              }}
+            >
+              {`≈ ${videoFrames} frames per clip · each sent at ` +
+                `${draft.vid_res}px`}
+            </div>
+            {contextTight && (
+              <div
+                style={{ fontSize: 10, color: colors.warn, lineHeight: 1.5 }}
+              >
+                {`${videoFrames} frames need roughly ` +
+                  `${videoFrames * GGUF_TOKENS_PER_FRAME} tokens — more than ` +
+                  `this profile's ${draft.n_ctx}-token context leaves for ` +
+                  `${draft.max_tok} new tokens. A clip will fail to caption: ` +
+                  "sample fewer seconds, drop the fps, or raise Context " +
+                  "(n_ctx)."}
+              </div>
             )}
           </div>
         </div>

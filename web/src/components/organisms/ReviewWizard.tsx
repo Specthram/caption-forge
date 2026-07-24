@@ -167,6 +167,7 @@ export function ReviewWizard() {
             >
               <ImagePane
                 mediaId={current.media_id}
+                isVideo={current.is_video}
                 zoom={zoom}
                 setZoom={setZoom}
                 panRef={panRef}
@@ -261,11 +262,14 @@ function Header({
 
 function ImagePane({
   mediaId,
+  isVideo,
   zoom,
   setZoom,
   panRef,
 }: {
   mediaId: number;
+  /** A clip plays instead of rendering as a still (an <img> shows nothing). */
+  isVideo: boolean;
   zoom: Zoom;
   setZoom: (z: Zoom) => void;
   panRef: React.MutableRefObject<{ x: number; y: number } | null>;
@@ -310,17 +314,38 @@ function ImagePane({
         position: "relative",
       }}
     >
-      <img
-        src={fileUrl(mediaId)}
-        alt=""
-        draggable={false}
-        style={{
-          maxWidth: "100%",
-          maxHeight: "100%",
-          transform: `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`,
-          transition: panRef.current ? "none" : "transform 0.12s",
-        }}
-      />
+      {isVideo ? (
+        <video
+          src={fileUrl(mediaId)}
+          loop
+          autoPlay
+          muted
+          controls
+          playsInline
+          draggable={false}
+          // Keep the backdrop's pan from stealing a grab at the scrubber.
+          onMouseDown={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          style={{
+            maxWidth: "100%",
+            maxHeight: "100%",
+            transform: `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`,
+            transition: panRef.current ? "none" : "transform 0.12s",
+          }}
+        />
+      ) : (
+        <img
+          src={fileUrl(mediaId)}
+          alt=""
+          draggable={false}
+          style={{
+            maxWidth: "100%",
+            maxHeight: "100%",
+            transform: `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`,
+            transition: panRef.current ? "none" : "transform 0.12s",
+          }}
+        />
+      )}
       <div style={zoomBadge}>
         <button style={zoomBtn} onClick={() => setZoom(RESET)}>
           1:1

@@ -295,3 +295,46 @@ class TestMergeSemantics:
         assert len(after) == 1
         # A fresh finding row (the old one was cleared for this media).
         assert after[0]["id"] != before["id"]
+
+
+class TestFindingMediaKind:
+    """A finding says whether its media is a clip (the wizard preview)."""
+
+    def test_image_finding_is_not_a_video(self, dataset):
+        """An image's finding reports ``is_video`` false."""
+        _run_det(dataset["dataset_id"])
+        finding = storage.review_findings(dataset["dataset_id"])[0]
+        assert finding["is_video"] is False
+
+    def test_video_finding_is_flagged(self, dataset, tmp_path):
+        """A clip's finding reports ``is_video`` true, from its extension."""
+        takes = tmp_path / "takes"
+        takes.mkdir()
+        (takes / "clip.mp4").write_bytes(b"not a real mp4")
+        store.scan_library(store.create_library("takes", str(takes)))
+        clip = next(
+            row
+            for row in store.list_library_media()
+            if (row["name"] or "").endswith(".mp4")
+        )
+        dataset_id = dataset["dataset_id"]
+        store.add_media_to_dataset(dataset_id, clip["id"])
+        storage.write_caption(dataset_id, str(clip["id"]), "txt", "a square.")
+        run_id = storage.open_review_run(dataset_id, "", "all", 1)
+        storage.record_review_finding(
+            run_id,
+            clip["id"],
+            "txt",
+            "no motion described",
+            "a square.",
+            "a square sliding across the frame.",
+            rule_kind="vlm",
+        )
+        storage.close_review_run(run_id, 1)
+
+        finding = next(
+            f
+            for f in storage.review_findings(dataset_id)
+            if f["media_id"] == clip["id"]
+        )
+        assert finding["is_video"] is True

@@ -859,7 +859,10 @@ def _enrich_finding(finding: dict) -> dict:
 
     Pending rows display :func:`src.caption_judge.resolve_fix` output —
     exactly what an accept would write. ``conflict`` = fix overlaps an
-    already-changed region; ``stale`` = nothing left to apply.
+    already-changed region; ``stale`` = nothing left to apply. ``is_video``
+    rides along (from the joined media row) so the wizard's preview knows
+    whether to render a player or an image — a video alias counts as a video,
+    it carries its source clip's extension.
     """
     type_row = store.get_caption_type(finding["caption_type_id"])
     caption_type = type_row["name"] if type_row else ""
@@ -867,6 +870,7 @@ def _enrich_finding(finding: dict) -> dict:
     current = read_caption(finding["dataset_id"], key, caption_type)
     data = dict(finding)
     data["caption_type"], data["key"] = caption_type, key
+    data["is_video"] = is_video_file(f"x.{data.pop('file_extension', '')}")
     data["conflict"] = data["stale"] = False
     if finding["status"] == store.STATUS_PENDING:
         resolved = caption_judge.resolve_fix(

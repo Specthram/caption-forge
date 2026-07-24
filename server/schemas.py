@@ -40,6 +40,10 @@ class ProfileBody(BaseModel):
     think: str | None = None
     max_tok: int | None = None
     img_res: int | None = None
+    # Video frame sampling: fps sampled, seconds covered, frame size (px).
+    vid_fps: float | None = None
+    vid_secs: int | None = None
+    vid_res: int | None = None
     prompt: str | None = None
     role: str | None = None
 
@@ -113,11 +117,16 @@ class DeployNameBody(BaseModel):
 
 
 class SavePromptBody(BaseModel):
-    """Body for saving a user prompt preset for a model type."""
+    """Body for saving a user prompt preset for a model type.
+
+    A preset carries both texts: ``prompt`` for photos, ``video_prompt`` for
+    video clips and virtual aliases.
+    """
 
     model_type: str
     title: str
     prompt: str
+    video_prompt: str = ""
 
 
 class GenModeBody(BaseModel):
@@ -136,7 +145,11 @@ class GenerateBody(BaseModel):
     caption_type: str
     media_ids: list[int] | None = None  # None = the whole dataset
     exclude_ids: list[int] | None = None  # locked media, never captioned
+    # The active preset's two prompts: each media is routed to the right one
+    # at run time (photos → prompt, clips and video aliases → video_prompt).
+    # An empty video_prompt falls back to the factory video text.
     prompt: str
+    video_prompt: str = ""
     # Captioner profile: generation params (temperature, thinking, image
     # size, max tokens) come from it, and the job lazy-swaps it into VRAM
     # when a different profile is resident. None = use the loaded model
@@ -296,6 +309,7 @@ class DatasetUpdateBody(BaseModel):
     name: str | None = None
     deploy_name: str | None = None
     deploy_resolution: int | None = None
+    deploy_split_audio: bool | None = None
 
 
 class MediaIdsBody(BaseModel):

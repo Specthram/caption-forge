@@ -6,6 +6,7 @@ import pytest
 
 from src import config
 from src.config import deep_merge
+from src.constants import DEFAULT_VIDEO_PROMPT
 
 
 def test_override_wins_on_scalar():
@@ -97,7 +98,7 @@ class TestSaveUserPrompt:
         data = json.loads(
             (user_dir / "qwen3.json").read_text(encoding="utf-8")
         )
-        assert data["prompts"]["My"] == {"prompt": "text"}
+        assert data["prompts"]["My"] == {"prompt": "text", "video_prompt": ""}
         assert data["settings"] == {"think_mode": "off"}
 
 
@@ -167,3 +168,90 @@ class TestMigrateLegacyLayout:
             (user_config / "settings.json").read_text(encoding="utf-8")
         )
         assert settings_data == {"device": "cuda"}
+
+
+class TestVideoPrompts:
+    """Presets carry an image prompt and a video prompt."""
+
+    def test_missing_video_prompt_reads_the_factory_text(self, model_layers):
+        """A built-in preset with no video prompt gets the factory one."""
+        default_dir, _, _ = model_layers
+        _write_json(
+            default_dir / "qwen3.json",
+            {"prompts": {"A": {"prompt": "a", "default": True}}},
+        )
+        entry = config.load_prompts("qwen3")["A"]
+        assert entry["prompt"] == "a"
+        assert entry["video_prompt"] == DEFAULT_VIDEO_PROMPT
+
+    def test_saved_preset_keeps_both_texts(self, model_layers):
+        """Saving a user preset stores the image and the video prompt."""
+        _, _, _ = model_layers
+        config.save_user_prompt("qwen3", "My", "image text", "video text")
+        entry = config.load_prompts("qwen3")["My"]
+        assert entry["prompt"] == "image text"
+        assert entry["video_prompt"] == "video text"
+
+
+class TestMigrateVideoSettings:
+    """The global video settings split into profiles and presets."""
+
+    def test_sampling_lands_on_every_profile(self, model_layers):
+        """The legacy fps/seconds/resolution seed each stored profile."""
+        _, _, user_config = model_layers
+        _write_json(
+            user_config / "settings.json",
+            {
+                "device": "cuda",
+                "video_fps": 4,
+                "video_max_seconds": 8,
+                "video_resolution": 512,
+            },
+        )
+        _write_json(
+            user_config / "model_profiles.json",
+            {"profiles": [{"id": 1, "name": "p"}], "active_id": 1},
+        )
+        config.migrate_legacy_layout()
+
+        profile = config.load_model_profiles()["profiles"][0]
+        assert profile["vid_fps"] == 4
+        assert profile["vid_secs"] == 8
+        assert profile["vid_res"] == 512
+        assert "video_fps" not in config.read_user_settings()
+
+    def test_custom_video_prompt_lands_on_every_preset(self, model_layers):
+        """A customized global video prompt becomes each preset's own."""
+        default_dir, user_dir, user_config = model_layers
+        _write_json(
+            default_dir / "qwen3.json",
+            {"prompts": {"A": {"prompt": "a", "default": True}}},
+        )
+        _write_json(
+            user_config / "settings.json", {"video_prompt": "my video body"}
+        )
+        config.migrate_legacy_layout()
+
+        entry = config.load_prompts("qwen3")["A"]
+        assert entry["prompt"] == "a"  # the default layer still supplies it
+        assert entry["video_prompt"] == "my video body"
+        user_data = json.loads(
+            (user_dir / "qwen3.json").read_text(encoding="utf-8")
+        )
+        assert user_data["prompts"]["A"] == {"video_prompt": "my video body"}
+
+    def test_factory_video_prompt_writes_nothing(self, model_layers):
+        """An untouched global prompt leaves the user layer alone."""
+        default_dir, user_dir, user_config = model_layers
+        _write_json(
+            default_dir / "qwen3.json",
+            {"prompts": {"A": {"prompt": "a", "default": True}}},
+        )
+        _write_json(
+            user_config / "settings.json",
+            {"video_prompt": DEFAULT_VIDEO_PROMPT},
+        )
+        config.migrate_legacy_layout()
+
+        assert not (user_dir / "qwen3.json").exists()
+        assert "video_prompt" not in config.read_user_settings()

@@ -23,7 +23,12 @@ from contextlib import closing
 from src import clips
 from src import crops
 from src import db
-from src.sqlite_store.base import _query_all, _query_one
+from src.sqlite_store.base import (
+    MEDIA_TYPE_VIDEO,
+    _media_type_sql,
+    _query_all,
+    _query_one,
+)
 from src.sqlite_store.crops import (
     _dataset_ids,
     delete_crop,
@@ -462,3 +467,55 @@ def set_video_config(media_id: int, mode=None, fps=None) -> dict:
                 (new_mode, new_fps, source_id),
             )
     return get_video_config(source_id)
+
+
+def dataset_video_sources(dataset_id: int) -> list:
+    """Return the source video ids a dataset's video entries resolve to.
+
+    A dataset holds videos both directly and through clips; a clip's profile
+    lives on its parent (see :func:`get_video_config`), so both collapse to
+    the same source here. Ordered and de-duplicated, so a video framed into
+    several segments is configured once.
+    """
+    type_sql, type_params = _media_type_sql(MEDIA_TYPE_VIDEO)
+    rows = _query_all(
+        "SELECT DISTINCT COALESCE(m.parent_media_id, m.id) AS source_id "
+        "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
+        "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+        + type_sql
+        + " ORDER BY source_id",
+        (dataset_id, *type_params),
+    )
+    return [row["source_id"] for row in rows]
+
+
+def dataset_video_config(dataset_id: int) -> dict:
+    """Return the profile a dataset's videos share, or how they diverge.
+
+    ``mode`` is the common profile key when every video agrees, else
+    ``"mixed"``; ``fps`` likewise is the shared target or ``None``. ``videos``
+    counts the source videos the bulk control would write to — zero means the
+    dataset has none and the control is not shown at all.
+    """
+    sources = dataset_video_sources(dataset_id)
+    configs = [get_video_config(source_id) for source_id in sources]
+    modes = {config["mode"] for config in configs}
+    rates = {config["fps"] for config in configs}
+    return {
+        "videos": len(sources),
+        "mode": modes.pop() if len(modes) == 1 else "mixed",
+        "fps": rates.pop() if len(rates) == 1 else None,
+    }
+
+
+def set_dataset_video_config(dataset_id: int, mode=None, fps=None) -> dict:
+    """Apply one training profile to every video of a dataset.
+
+    The bulk counterpart of :func:`set_video_config`, with the same rules per
+    video (a preset mode carries its own fps unless one is given, and existing
+    clips keep the fps they were cut at until re-edited). Returns the
+    resulting :func:`dataset_video_config` summary.
+    """
+    for source_id in dataset_video_sources(dataset_id):
+        set_video_config(source_id, mode, fps)
+    return dataset_video_config(dataset_id)

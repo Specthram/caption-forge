@@ -284,9 +284,13 @@ export function QualityReportTab({ datasetId }: { datasetId: number }) {
   const stored: DatasetReport | null = report.data?.report ?? null;
   const resolutions = report.data?.resolutions ?? {};
 
-  const promptText =
-    prompts.data?.prompts.find((item) => item.title === prompts.data?.selected)
-      ?.prompt ?? "";
+  // The selected preset ships both texts; the runner routes each media to
+  // the right one (photos → image prompt, clips → video prompt).
+  const preset = prompts.data?.prompts.find(
+    (item) => item.title === prompts.data?.selected,
+  );
+  const promptText = preset?.prompt ?? "";
+  const videoPromptText = preset?.video_prompt ?? "";
   const recaptionDisabled = !activeProfile?.file
     ? "Pick a model profile with weights in the Caption tab first"
     : !promptText
@@ -317,6 +321,7 @@ export function QualityReportTab({ datasetId }: { datasetId: number }) {
         media_ids: [mediaId],
         exclude_ids: null,
         prompt: promptText,
+        video_prompt: videoPromptText,
         profile_id: profiles.data?.active_id ?? null,
         seed: null,
         review_after: false,

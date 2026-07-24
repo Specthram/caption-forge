@@ -305,7 +305,10 @@ from src.sqlite_store.clips import (
     update_clip,
     place_clip,
     delete_clip,
+    dataset_video_config,
+    dataset_video_sources,
     get_video_config,
+    set_dataset_video_config,
     set_video_config,
 )
 
@@ -475,6 +478,8 @@ __all__ = [
     "get_run",
     "get_tag",
     "get_tag_category",
+    "dataset_video_config",
+    "dataset_video_sources",
     "get_video_config",
     "get_zone",
     "grounded_media_ids",
@@ -595,6 +600,7 @@ __all__ = [
     "set_media_repeats",
     "set_media_stats",
     "set_rule_enabled",
+    "set_dataset_video_config",
     "set_video_config",
     "source_of",
     "set_zone_patch",

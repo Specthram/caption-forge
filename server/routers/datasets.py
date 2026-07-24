@@ -54,6 +54,7 @@ def list_datasets() -> dict:
                 "count": store.count_media_in_dataset(row["id"]),
                 "deploy_name": row["deploy_name"] or "",
                 "deploy_resolution": row["deploy_resolution"],
+                "deploy_split_audio": bool(row["deploy_split_audio"]),
             }
             for row in store.list_datasets()
         ]
@@ -78,6 +79,7 @@ def update_dataset(dataset_id: int, body: DatasetUpdateBody) -> dict:
         name=body.name,
         deploy_name=body.deploy_name,
         deploy_resolution=body.deploy_resolution,
+        deploy_split_audio=body.deploy_split_audio,
     )
     return {"ok": True}
 
@@ -107,6 +109,24 @@ def dataset_media(
         media_type=media_type,
     )
     return {"total": total, "items": [_media_card(item) for item in page]}
+
+
+@router.get("/{dataset_id}/media/counts")
+def dataset_media_counts(dataset_id: int) -> dict:
+    """Return how many photos and how many clips the dataset links.
+
+    Feeds the Caption panel's Image / Video prompt tabs: each badge shows
+    how many media the tab's prompt will be applied to. Video aliases count
+    as videos (they carry their source clip's extension).
+    """
+    return {
+        "images": store.count_media_in_dataset(
+            dataset_id, media_type=store.MEDIA_TYPE_IMAGE
+        ),
+        "videos": store.count_media_in_dataset(
+            dataset_id, media_type=store.MEDIA_TYPE_VIDEO
+        ),
+    }
 
 
 @router.post("/{dataset_id}/media")
