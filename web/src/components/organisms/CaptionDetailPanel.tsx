@@ -66,7 +66,6 @@ export function CaptionDetailPanel() {
 
   const [draft, setDraft] = useState("");
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
   const loadedRef = useRef<string | null>(null);
 
   const data = detail.data;
@@ -304,79 +303,63 @@ export function CaptionDetailPanel() {
                 ))}
               </select>
             )}
-            <div style={{ position: "relative" }}>
-              {highlightSegments && (
-                <div
-                  ref={backdropRef}
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    margin: 0,
-                    padding: 8,
-                    border: "1px solid transparent",
-                    borderRadius: 6,
-                    boxSizing: "border-box",
-                    fontSize: 12,
-                    lineHeight: 1.45,
-                    fontFamily: font.sans,
-                    color: colors.text,
-                    background: colors.input,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    overflow: "hidden",
-                    pointerEvents: "none",
-                  }}
-                >
-                  {highlightSegments.map((seg, index) =>
-                    seg.hit ? (
-                      <mark
-                        key={index}
-                        style={{
-                          background: colors.warn,
-                          color: colors.onAccent,
-                          borderRadius: 2,
-                        }}
-                      >
-                        {seg.text}
-                      </mark>
-                    ) : (
-                      <span key={index}>{seg.text}</span>
-                    ),
-                  )}
-                  {/* A trailing newline is not laid out; pad so the last line
-                      of the backdrop keeps pace with the textarea's caret. */}
-                  {"\n"}
-                </div>
-              )}
-              <textarea
-                ref={editorRef}
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onScroll={(event) => {
-                  if (backdropRef.current) {
-                    backdropRef.current.scrollTop =
-                      event.currentTarget.scrollTop;
-                  }
-                }}
-                rows={6}
+            {highlightSegments?.some((seg) => seg.hit) && (
+              <div
+                title="Search match in this caption"
                 style={{
-                  position: "relative",
-                  width: "100%",
+                  marginBottom: 8,
                   padding: 8,
                   borderRadius: 6,
                   border: `1px solid ${colors.borderControl}`,
-                  boxSizing: "border-box",
-                  background: highlightSegments ? "transparent" : colors.input,
-                  color: highlightSegments ? "transparent" : colors.text,
-                  caretColor: colors.text,
+                  background: colors.raised,
                   fontSize: 12,
                   lineHeight: 1.45,
-                  resize: "vertical",
                   fontFamily: font.sans,
+                  color: colors.textSecondary,
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  maxHeight: 140,
+                  overflowY: "auto",
                 }}
-              />
-            </div>
+              >
+                {highlightSegments.map((seg, index) =>
+                  seg.hit ? (
+                    <mark
+                      key={index}
+                      style={{
+                        background: colors.warn,
+                        color: colors.onAccent,
+                        borderRadius: 2,
+                        padding: "0 1px",
+                      }}
+                    >
+                      {seg.text}
+                    </mark>
+                  ) : (
+                    <span key={index}>{seg.text}</span>
+                  ),
+                )}
+              </div>
+            )}
+            <textarea
+              ref={editorRef}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              rows={6}
+              style={{
+                width: "100%",
+                padding: 8,
+                borderRadius: 6,
+                border: `1px solid ${colors.borderControl}`,
+                boxSizing: "border-box",
+                background: colors.input,
+                color: colors.text,
+                fontSize: 12,
+                lineHeight: 1.45,
+                resize: "vertical",
+                fontFamily: font.sans,
+              }}
+            />
             <div
               style={{
                 display: "flex",
