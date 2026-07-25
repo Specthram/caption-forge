@@ -9,7 +9,12 @@ import sqlite3
 from contextlib import closing
 
 from src import db
-from src.sqlite_store.base import _query_all, _query_one, _write
+from src.sqlite_store.base import (
+    _media_type_sql,
+    _query_all,
+    _query_one,
+    _write,
+)
 from src.sqlite_store.media import _VIDEO_EXTS, _media_dicts
 
 
@@ -66,6 +71,7 @@ def update_dataset(
     description: str = None,
     deploy_name: str = None,
     deploy_resolution: int = None,
+    deploy_split_audio: bool = None,
 ) -> None:
     """Update a dataset's fields (and its ``updated_at``).
 
@@ -73,6 +79,8 @@ def update_dataset(
     value is stored as NULL, meaning "use the dataset name".
     ``deploy_resolution`` is the deploy resize target in pixels (the shortest
     image side); ``0`` disables resizing (media deployed verbatim).
+    ``deploy_split_audio`` routes silent videos to a ``_NOAUDIO`` sibling
+    folder at deploy time (see :func:`src.deploy.deploy_dataset`).
     """
     fields, params = [], []
     if name is not None:
@@ -87,6 +95,9 @@ def update_dataset(
     if deploy_resolution is not None:
         fields.append("deploy_resolution = ?")
         params.append(max(0, int(deploy_resolution)))
+    if deploy_split_audio is not None:
+        fields.append("deploy_split_audio = ?")
+        params.append(int(bool(deploy_split_audio)))
     if not fields:
         return
     fields.append("updated_at = datetime('now')")
@@ -228,6 +239,10 @@ _DATASET_MEDIA_WHERE = (
     "m.file_extension AS file_extension, m.width AS width, "
     "m.height AS height, m.parent_media_id AS parent_media_id, "
     "m.crop_rect AS crop_rect, m.crop_ratio AS crop_ratio, "
+    # A video alias needs its segment here too: the card badges it with the
+    # duration and frame count, and the display name says "clip", not "crop".
+    "m.clip_range AS clip_range, m.clip_fps AS clip_fps, "
+    "m.clip_mute AS clip_mute, "
     "dm.hidden AS dm_hidden, dm.repeats AS dm_repeats "
     "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
     "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
@@ -297,20 +312,27 @@ def media_in_dataset(dataset_id: int, quality_metric_selected=None) -> list:
     )
 
 
-def count_media_in_dataset(dataset_id: int, media_id_filter=None) -> int:
+def count_media_in_dataset(
+    dataset_id: int, media_id_filter=None, media_type=None
+) -> int:
     """Return how many media a dataset links (no disk access).
 
     ``media_id_filter`` optionally restricts the count to a subset of media
     (the Caption tab's review filter); an empty collection means "none".
+    ``media_type`` restricts it to images or videos (the Datasets grid's
+    "Type" filter).
     """
     if media_id_filter is not None and not media_id_filter:
         return 0
     filter_sql, filter_params = _media_id_filter_sql(media_id_filter)
+    type_sql, type_params = _media_type_sql(media_type)
     row = _query_one(
         "SELECT COUNT(*) AS n "
         "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
-        "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL" + filter_sql,
-        (dataset_id, *filter_params),
+        "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+        + filter_sql
+        + type_sql,
+        (dataset_id, *filter_params, *type_params),
     )
     return row["n"] if row else 0
 
@@ -321,6 +343,7 @@ def media_in_dataset_page(
     limit: int,
     quality_metric_selected=None,
     media_id_filter=None,
+    media_type=None,
 ) -> list:
     """Return one page of a dataset's media as dicts (file-name order).
 
@@ -331,21 +354,30 @@ def media_in_dataset_page(
     ``quality_metric_selected`` selects which metric each card's quality
     badge reflects (see :func:`src.sqlite_store.media._media_dicts`).
     ``media_id_filter`` optionally restricts the page to a subset of media
-    (the review filter); an empty collection yields no rows.
+    (the review filter); an empty collection yields no rows. ``media_type``
+    restricts it to images or videos (the Datasets grid's "Type" filter).
     """
     if media_id_filter is not None and not media_id_filter:
         return []
     filter_sql, filter_params = _media_id_filter_sql(media_id_filter)
+    type_sql, type_params = _media_type_sql(media_type)
     query = (
         _DATASET_MEDIA_WHERE
         + filter_sql
+        + type_sql
         + _DATASET_MEDIA_ORDER
         + " LIMIT ? OFFSET ?"
     )
     return _dataset_media_dicts(
         _query_all(
             query,
-            (dataset_id, *filter_params, int(limit), int(offset)),
+            (
+                dataset_id,
+                *filter_params,
+                *type_params,
+                int(limit),
+                int(offset),
+            ),
         ),
         quality_metric_selected=quality_metric_selected,
     )

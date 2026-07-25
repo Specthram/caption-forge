@@ -24,7 +24,13 @@ export function CaptionEditorOverlay() {
   const captionType = useUiStore((state) => state.captionType);
   const reviewFilter = useUiStore((state) => state.reviewFilter);
   const qualityMetric = useUiStore((state) => state.qualityMetric);
+  const search = useUiStore((state) => state.captionSearch);
+  const searchIgnoreCase = useUiStore(
+    (state) => state.captionSearchIgnoreCase,
+  );
 
+  // Navigate the same filtered set the grid shows, so a live search keeps
+  // prev/next aligned with the visible cards.
   const gridParams: GridParams = {
     dataset_id: datasetId ?? 0,
     caption_type: captionType,
@@ -32,6 +38,8 @@ export function CaptionEditorOverlay() {
     offset: 0,
     limit: NAV_LIMIT,
     quality_metric: qualityMetric,
+    search,
+    search_ignore_case: searchIgnoreCase,
   };
   const grid = useCaptionGrid(
     gridParams,

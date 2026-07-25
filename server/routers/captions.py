@@ -10,17 +10,19 @@ import os
 from fastapi import APIRouter, HTTPException
 
 from server.jobs import manager
-from server.routers import crops
+from server.routers import clips, crops
 from server.runners import generate as generate_runner
 from server.schemas import (
     GenerateBody,
     HiddenBody,
     RepeatsBody,
+    ReplaceCaptionsBody,
     SaveCaptionBody,
     SelectRevisionBody,
     TagRefBody,
 )
-from src import caption_score, deploy, quality, settings, storage
+from src import caption_replace, caption_score, deploy, quality, settings
+from src import storage
 from src import sqlite_store as store
 from src.media import is_video_file
 
@@ -112,11 +114,22 @@ def grid(
     offset: int = 0,
     limit: int = 40,
     quality_metric: str | None = None,
+    search: str = "",
+    search_ignore_case: bool = True,
 ) -> dict:
     """Return one paged screen of a dataset's media as caption cards."""
     media_filter = storage.flagged_media_ids(
         dataset_id, caption_type, review_filter
     )
+    if search and caption_type != storage.TAGS_TYPE:
+        matches = caption_replace.matching_media_ids(
+            dataset_id, caption_type, search, search_ignore_case
+        )
+        # Intersect with the review filter when one is active; otherwise the
+        # search term alone restricts the page.
+        media_filter = (
+            matches if media_filter is None else set(media_filter) & matches
+        )
     total = storage.count_media(dataset_id, media_id_filter=media_filter)
     page = storage.list_media_page(
         dataset_id,
@@ -172,6 +185,7 @@ def _card(item, caption_type, captions, reviews, grounding, revisions):
         "revisions": max(0, len(choices) - 1),
         "revision_pinned": value not in (None, storage.FOLLOW),
         "crop": crops.crop_card(item),
+        "clip": clips.clip_card(item),
     }
 
 
@@ -238,6 +252,7 @@ def _detail_payload(
             for metric, score in media["quality_scores"].items()
         },
         "crop": crops.crop_card(media),
+        "clip": clips.clip_card(media),
         "review": label,
         "review_issues": codes,
         "grounding": grounding,
@@ -252,8 +267,10 @@ def _detail_payload(
                 media["file_extension"],
                 _is_video(media),
                 deploy.dataset_deploy_resolution(dataset_id),
+                is_clip=bool(media.get("clip_range")),
             ),
             repeats,
+            is_video=_is_video(media),
         ),
     }
 
@@ -311,6 +328,33 @@ def save_caption(
         "revisions": [{"label": lbl, "value": val} for lbl, val in choices],
         "revision_value": value,
     }
+
+
+@router.get("/replace/preview")
+def replace_preview(
+    dataset_id: int,
+    caption_type: str,
+    find: str = "",
+    ignore_case: bool = True,
+) -> dict:
+    """Return how many captions a dataset-wide search term would hit."""
+    return caption_replace.count_matches(
+        dataset_id, caption_type, find, ignore_case
+    )
+
+
+@router.post("/replace")
+def replace_all(
+    dataset_id: int, caption_type: str, body: ReplaceCaptionsBody
+) -> dict:
+    """Replace a literal term across every caption of the dataset."""
+    return caption_replace.replace_all(
+        dataset_id,
+        caption_type,
+        body.find,
+        body.replace,
+        body.ignore_case,
+    )
 
 
 @router.post("/media/{key}/revision")

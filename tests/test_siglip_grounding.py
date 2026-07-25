@@ -212,9 +212,7 @@ def test_calibrate_scores_references_the_negative_bank(monkeypatch):
     neg = torch.tensor([[0.06, 0.998]] * len(grounding._NEG_PROMPTS))
     monkeypatch.setattr(grounding, "_encode_texts", lambda texts: neg)
 
-    scores = grounding._calibrate_scores(
-        torch.tensor([0.13, 0.02]), pooled
-    )
+    scores = grounding._calibrate_scores(torch.tensor([0.13, 0.02]), pooled)
 
     assert float(scores[0]) > 90.0  # 0.13 ≫ the 0.06 reference
     assert float(scores[1]) < 10.0  # 0.02 ≪ it

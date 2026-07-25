@@ -29,6 +29,7 @@ from server.routers import (
     autobuild,
     caption_score,
     captions,
+    clips,
     crops,
     datasets,
     deploy,
@@ -46,6 +47,7 @@ from server.routers import (
     tags,
     watermarks,
 )
+from src import config as cf_config
 from src import db
 from src import settings as cf_settings
 from src.settings import get_caption_extensions
@@ -59,7 +61,8 @@ WEB_DIST = Path(__file__).resolve().parents[1] / "web" / "dist"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Start the job worker and ensure the database on startup."""
+    """Migrate the config layout, ensure the DB and start the job worker."""
+    cf_config.migrate_legacy_layout()
     db.ensure_database()
     db.seed_caption_types(get_caption_extensions())
     cf_settings.apply_hf_token()
@@ -90,6 +93,7 @@ for router in (
     autobuild.router,
     captions.router,
     crops.router,
+    clips.router,
     medias.router,
     libraries.router,
     tags.router,

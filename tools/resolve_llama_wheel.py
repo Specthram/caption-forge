@@ -1,8 +1,9 @@
 """Resolve a prebuilt llama-cpp-python wheel from the JamePeng releases.
 
 Given a CUDA tag (e.g. ``cu128``) and an optional version, query the GitHub
-releases API and print the best matching Windows / CPython 3.12 wheel as a
-single space-separated line of three tokens::
+releases API and print the best matching Windows wheel for the interpreter
+running this script (CPython 3.11-3.14) as a single space-separated line of
+three tokens::
 
     <download_url> <sha256> <filename>
 
@@ -18,6 +19,9 @@ Usage:
 
     cu128:   the CUDA tag to match (cu124 / cu126 / cu128 ...)
     version: optional, e.g. 0.3.40; empty selects the latest available
+
+The CPython ABI tag is taken from the interpreter running this script, so the
+installer must invoke it with the same ``py -3.x`` it uses for the venv.
 """
 
 import argparse
@@ -31,8 +35,9 @@ RELEASES_URL = (
     "/releases?per_page=100"
 )
 
-# This script targets the project's pinned interpreter and platform.
-PYTHON_TAG = "cp312"
+# Match the running interpreter (e.g. cp311 / cp312 / cp313 / cp314) so the
+# resolved wheel fits the venv the installer just created.
+PYTHON_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
 PLATFORM_TAG = "win_amd64"
 
 
@@ -66,7 +71,7 @@ def _is_candidate(tag: str, cuda: str, version: str) -> bool:
 
 
 def _pick_asset(assets: list) -> dict | None:
-    """Return the cp312 win_amd64 wheel asset from a release, or None."""
+    """Return the matching win_amd64 wheel asset from a release, or None."""
     for asset in assets:
         name = asset.get("name", "")
         if (

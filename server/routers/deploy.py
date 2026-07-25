@@ -8,7 +8,7 @@ from server.schemas import DeployBody, DeployMediaBody
 from src import deploy as deploy_engine
 from src import sqlite_store as store
 from src import storage, wm_compose
-from src.zip import create_zip_archive
+from src.zip import create_multi_zip_archive
 
 router = APIRouter(prefix="/api/deploy", tags=["deploy"])
 
@@ -26,20 +26,32 @@ def _deploy_items(dataset_id: int, caption_type: str) -> list[dict]:
     Watermark patches are applied here too: a media with patched zones deploys
     its *composited* image (patches pasted over the original — the source file
     itself is untouched).
+
+    A *video alias* rides along as ``clip``: its ``path`` is the source video
+    (a clip owns no file), and the spec is what tells the copier to render the
+    segment with ffmpeg instead of copying the whole take.
     """
     resolution = deploy_engine.dataset_deploy_resolution(dataset_id)
     media_list = storage.list_media(dataset_id)
     ids = [int(media["key"]) for media in media_list]
     zones_by = store.zones_bulk(ids)
+    clips_by = store.clip_specs_bulk(ids)
     items = []
     for media in media_list:
         media_id = int(media["key"])
         path = media["path"]
+        clip = clips_by.get(media_id)
         file_ext = deploy_engine.deployed_ext(
-            media["file_extension"], media["is_video"], resolution
+            media["file_extension"],
+            media["is_video"],
+            resolution,
+            is_clip=clip is not None,
         )
         zones = zones_by.get(media_id, [])
-        if path and zones:
+        # Compositing produces a still PNG, which a video's deploy path must
+        # never be handed: it would be re-encoded as a one-frame movie. A
+        # video's patches are simply not applied on the way out.
+        if path and zones and not media["is_video"]:
             composed = wm_compose.ensure_composed(path, media["sha256"], zones)
             if composed is not None:
                 path = str(composed)
@@ -54,6 +66,9 @@ def _deploy_items(dataset_id: int, caption_type: str) -> list[dict]:
                 "sha256": media["sha256"],
                 "file_ext": file_ext,
                 "is_video": media["is_video"],
+                "clip": clip,
+                "width": media["width"],
+                "height": media["height"],
                 "resolution": resolution,
                 "missing": media["missing"],
                 "repeats": media["repeats"],
@@ -109,11 +124,27 @@ def undeploy_dataset(body: DeployBody) -> dict:
 
 @router.get("/zip")
 def download_zip(dataset_id: int) -> FileResponse:
-    """Zip the dataset's current deploy folder and stream it back."""
+    """Zip the dataset's current deploy folder(s) and stream them back.
+
+    A split deploy keeps its main and ``_NOAUDIO`` folders as separate
+    sub-directories inside the one archive.
+    """
     folder = deploy_engine.dataset_deploy_dir(dataset_id)
-    if folder is None or not folder.is_dir():
+    if folder is None:
         raise HTTPException(status_code=400, detail="nothing deployed")
-    archive = create_zip_archive(str(folder))
+    noaudio = deploy_engine.noaudio_deploy_dir(dataset_id)
+    parts = []
+    if folder.is_dir():
+        parts.append((folder.name, folder))
+    if noaudio is not None and noaudio.is_dir():
+        parts.append((noaudio.name, noaudio))
+    if not parts:
+        raise HTTPException(status_code=400, detail="nothing deployed")
+    # A lone main folder keeps its files at the archive root (unchanged
+    # behavior); the split case nests each folder under its own name.
+    if len(parts) == 1:
+        parts = [(None, parts[0][1])]
+    archive = create_multi_zip_archive(parts)
     return FileResponse(
         archive,
         media_type="application/zip",

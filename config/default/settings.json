@@ -1,9 +1,6 @@
 {
     "device": "cuda",
     "caption_image_size": 1024,
-    "video_resolution": 256,
-    "video_fps": 2,
-    "video_max_seconds": 5,
     "caption_extensions": [
         "txt",
         "caption",

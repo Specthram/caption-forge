@@ -7,9 +7,11 @@ the model family (auto-detected from the filename or repo id via
 :mod:`src.model_registry`, manually overridable), the GGUF vision projector
 (local only: auto-detected next to the weights, manual override), and the
 generation defaults the Caption panel used to hold: temperature, context
-size, thinking mode, max new tokens, image resolution and the prompt preset
-last used with the profile (auto-remembered, not a manual default; preset
-lists stay keyed by family).
+size, thinking mode, max new tokens, image resolution, the video frame
+sampling (``vid_fps``/``vid_secs``/``vid_res`` — what the global "Video
+captioning" settings used to hold) and the prompt preset last used with the
+profile (auto-remembered, not a manual default; preset lists stay keyed by
+family).
 
 Profiles are shared by the captioner (``active_id``) and the review judge
 (``judge_id``). The store is a single user-layer JSON file (see
@@ -28,6 +30,9 @@ from src.constants import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_TEMPERATURE,
     DEFAULT_THINK_MODE,
+    DEFAULT_VIDEO_FPS,
+    DEFAULT_VIDEO_MAX_SECONDS,
+    DEFAULT_VIDEO_RESOLUTION,
 )
 
 # Model families a profile may hold. ``manual`` = offered in the editor's
@@ -229,6 +234,9 @@ def _default_profile() -> dict:
         "think": DEFAULT_THINK_MODE,
         "max_tok": DEFAULT_MAX_NEW_TOKENS,
         "img_res": 1024,
+        "vid_fps": DEFAULT_VIDEO_FPS,
+        "vid_secs": DEFAULT_VIDEO_MAX_SECONDS,
+        "vid_res": DEFAULT_VIDEO_RESOLUTION,
         "prompt": "",
     }
 
@@ -273,10 +281,38 @@ def _sanitize(raw: dict, base: dict) -> dict:
     )
     profile["img_res"] = _clamp_img_res(raw.get("img_res", profile["img_res"]))
     profile["n_ctx"] = clamp_gguf_n_ctx(raw.get("n_ctx", profile["n_ctx"]))
+    _sanitize_sampling(raw, profile)
 
     if profile["source"] == "hf":
         return _derive_hf(profile, base)
     return _derive_local(profile, base)
+
+
+def _sanitize_sampling(raw: dict, profile: dict) -> None:
+    """Clamp the video frame-sampling trio in place.
+
+    These replace the old global video-captioning settings: how many frames a
+    clip is sampled at (``vid_fps`` over ``vid_secs``) and the longest side
+    every frame is resized to (``vid_res``) before it reaches the VLM.
+    """
+    # pylint: disable=import-outside-toplevel  # circular: settings->config
+    from src.settings import (
+        clamp_video_fps,
+        clamp_video_max_seconds,
+        clamp_video_resolution,
+    )
+
+    profile["vid_fps"] = clamp_video_fps(
+        raw.get("vid_fps", profile["vid_fps"]), profile["vid_fps"]
+    )
+    profile["vid_secs"] = int(
+        clamp_video_max_seconds(
+            raw.get("vid_secs", profile["vid_secs"]), profile["vid_secs"]
+        )
+    )
+    profile["vid_res"] = clamp_video_resolution(
+        raw.get("vid_res", profile["vid_res"]), profile["vid_res"]
+    )
 
 
 def _derive_hf(profile: dict, base: dict) -> dict:
@@ -370,11 +406,33 @@ def _backfill_defaults(store: dict) -> bool:
     return True
 
 
+def _backfill_sampling(store: dict) -> bool:
+    """Give every profile the video sampling it predates; return if changed.
+
+    Profiles written before the frame sampling moved off the global settings
+    carry none of the three fields: without this the editor's sliders read
+    undefined and a video job would have to guess. Returns whether the store
+    changed.
+    """
+    changed = False
+    for profile in store["profiles"]:
+        for key, value in (
+            ("vid_fps", DEFAULT_VIDEO_FPS),
+            ("vid_secs", int(DEFAULT_VIDEO_MAX_SECONDS)),
+            ("vid_res", DEFAULT_VIDEO_RESOLUTION),
+        ):
+            if profile.get(key) is None:
+                profile[key] = value
+                changed = True
+    return changed
+
+
 def _read_store() -> dict:
     """Return the store, seeded with the default HF profiles on first read.
 
     A pre-existing store (from before HF profiles shipped) is back-filled once
-    with any missing default profiles, then left alone.
+    with any missing default profiles and with the video sampling fields, then
+    left alone.
     """
     store = config.load_model_profiles()
     profiles = store.get("profiles")
@@ -383,6 +441,7 @@ def _read_store() -> dict:
         config.save_model_profiles(store)
         return store
     changed = _backfill_defaults(store)
+    changed = _backfill_sampling(store) or changed
     ids = {p.get("id") for p in store["profiles"]}
     for key in ("active_id", "judge_id"):
         if store.get(key) not in ids:

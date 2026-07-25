@@ -65,6 +65,48 @@ def test_caption_grid(client):
     assert card["ext"] == "txt"
 
 
+def test_caption_grid_search_keeps_only_matches(client):
+    """A live search term narrows the grid to captions that contain it."""
+    test_client, scenario = client
+    hit = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "RED",
+            "search_ignore_case": True,
+        },
+    ).json()
+    assert hit["total"] == 1
+    assert hit["items"][0]["key"] == scenario["key"]
+
+    miss = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "triangle",
+        },
+    ).json()
+    assert miss["total"] == 0
+    assert miss["items"] == []
+
+
+def test_caption_grid_search_respects_case(client):
+    """A case-sensitive search misses a differently-cased term."""
+    test_client, scenario = client
+    body = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "RED",
+            "search_ignore_case": False,
+        },
+    ).json()
+    assert body["total"] == 0
+
+
 def test_media_detail(client):
     """The detail route returns text, tags meta and a sha256."""
     test_client, scenario = client
@@ -435,7 +477,7 @@ def test_generate_skips_filled_captions_when_recaption_off(
     monkeypatch.setattr(
         generate_runner,
         "_caption_one",
-        lambda path, params, seed, profile: "fresh",
+        lambda path, params, seed, profile, segment=None: "fresh",
     )
     params = GenerateBody(
         dataset_id=dataset_id,
@@ -470,7 +512,7 @@ def test_generate_unloads_model_when_asked(
     monkeypatch.setattr(
         generate_runner,
         "_caption_one",
-        lambda path, params, seed, profile: "text",
+        lambda path, params, seed, profile, segment=None: "text",
     )
     monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
     monkeypatch.setattr(
@@ -486,3 +528,182 @@ def test_generate_unloads_model_when_asked(
     )
     generate_runner.generate_body(params)(lambda **kwargs: None)
     assert unloaded == [1]
+
+
+def test_replace_preview_counts_matches(client):
+    """The preview route counts hits without touching any caption."""
+    test_client, scenario = client
+    body = test_client.get(
+        "/api/captions/replace/preview",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "find": "RED",
+            "ignore_case": True,
+        },
+    ).json()
+    assert body["occurrences"] == 1
+    assert body["captions"] == 1
+    assert (
+        storage.read_caption(scenario["dataset_id"], scenario["key"], "txt")
+        == "a red circle"
+    )
+
+
+def test_replace_preview_respects_case(client):
+    """A case-sensitive preview misses a differently-cased term."""
+    test_client, scenario = client
+    body = test_client.get(
+        "/api/captions/replace/preview",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "find": "RED",
+            "ignore_case": False,
+        },
+    ).json()
+    assert body["occurrences"] == 0
+    assert body["captions"] == 0
+
+
+def test_replace_all_rewrites_captions_as_new_revision(client):
+    """Replace-all swaps the term and keeps the old text as a revision."""
+    test_client, scenario = client
+    dataset_id, key = scenario["dataset_id"], scenario["key"]
+    before, _ = storage.revision_options(dataset_id, key, "txt")
+    body = test_client.post(
+        "/api/captions/replace",
+        params={"dataset_id": dataset_id, "caption_type": "txt"},
+        json={"find": "red", "replace": "blue", "ignore_case": True},
+    ).json()
+    assert body["captions"] == 1
+    assert storage.read_caption(dataset_id, key, "txt") == "a blue circle"
+    after, _ = storage.revision_options(dataset_id, key, "txt")
+    assert len(after) == len(before) + 1
+
+
+def test_replace_all_ignores_tags_type(client):
+    """The virtual tags type has no editable text, so nothing is replaced."""
+    test_client, scenario = client
+    body = test_client.post(
+        "/api/captions/replace",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "tags",
+        },
+        json={"find": "red", "replace": "blue", "ignore_case": True},
+    ).json()
+    assert body == {"occurrences": 0, "captions": 0, "media": 0}
+
+
+def test_dataset_grid_card_reports_hidden(client):
+    """The Datasets grid card carries the per-dataset exclusion flag."""
+    test_client, scenario = client
+    dataset_id, key = scenario["dataset_id"], scenario["key"]
+    body = test_client.get(f"/api/datasets/{dataset_id}/media").json()
+    card = next(item for item in body["items"] if item["key"] == key)
+    assert card["hidden"] is False
+
+    test_client.post(
+        f"/api/captions/media/{key}/hidden",
+        params={"dataset_id": dataset_id},
+        json={"hidden": True},
+    )
+    body = test_client.get(f"/api/datasets/{dataset_id}/media").json()
+    card = next(item for item in body["items"] if item["key"] == key)
+    assert card["hidden"] is True
+    # The flag is what deploy reads to skip the media.
+    assert storage.is_hidden(dataset_id, key) is True
+
+
+def test_caption_one_routes_the_prompt_by_media_type(monkeypatch):
+    """Photos get the image prompt, clips the video one + the sampling."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+
+    seen = {}
+    monkeypatch.setattr(
+        captioner,
+        "generate_caption",
+        lambda path, prompt, *args, **kwargs: seen.setdefault("img", prompt),
+    )
+
+    def _video(path, prompt, *args, sampling=None, **kwargs):
+        seen["vid"] = prompt
+        seen["sampling"] = sampling
+        return prompt
+
+    monkeypatch.setattr(captioner, "generate_captions_for_video", _video)
+    params = GenerateBody(
+        dataset_id=1,
+        caption_type="txt",
+        prompt="IMAGE BODY",
+        video_prompt="VIDEO BODY",
+    )
+    profile = {
+        "temp": 0.7,
+        "think": "off",
+        "max_tok": 512,
+        "img_res": 1024,
+        "vid_fps": 4.0,
+        "vid_secs": 8,
+        "vid_res": 512,
+    }
+    generate_runner._caption_one("a.png", params, 1, profile)
+    generate_runner._caption_one("a.mp4", params, 1, profile)
+
+    assert seen["img"] == "IMAGE BODY"
+    assert seen["vid"] == "VIDEO BODY"
+    assert seen["sampling"] == captioner.VideoSampling(4.0, 8, 512)
+
+
+def test_caption_one_falls_back_to_the_factory_video_prompt(monkeypatch):
+    """A request with no video prompt still captions clips sanely."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+    from src.constants import DEFAULT_VIDEO_PROMPT
+
+    seen = {}
+    monkeypatch.setattr(
+        captioner,
+        "generate_captions_for_video",
+        lambda path, prompt, *args, **kwargs: seen.setdefault("vid", prompt),
+    )
+    params = GenerateBody(dataset_id=1, caption_type="txt", prompt="IMAGE")
+    generate_runner._caption_one("a.mp4", params, 1, None)
+
+    assert seen["vid"] == DEFAULT_VIDEO_PROMPT
+
+
+def test_dataset_media_counts_split_photos_and_clips(client):
+    """The prompt-tab badges read one count per media type."""
+    test_client, scenario = client
+    body = test_client.get(
+        f"/api/datasets/{scenario['dataset_id']}/media/counts"
+    ).json()
+    assert body == {"images": 1, "videos": 0}
+
+
+def test_caption_one_survives_a_profile_without_sampling(monkeypatch):
+    """A profile stored before the sampling existed still captions clips."""
+    from server.runners import generate as generate_runner
+    from server.schemas import GenerateBody
+    from src import captioner
+
+    seen = {}
+
+    def _video(path, prompt, *args, sampling=None, **kwargs):
+        seen["sampling"] = sampling
+        return "text"
+
+    monkeypatch.setattr(captioner, "generate_captions_for_video", _video)
+    params = GenerateBody(
+        dataset_id=1, caption_type="txt", prompt="I", video_prompt="V"
+    )
+    generate_runner._caption_one(
+        "a.mp4", params, 1, {"temp": 0.7, "think": "off"}
+    )
+
+    assert seen["sampling"] == captioner.VideoSampling()

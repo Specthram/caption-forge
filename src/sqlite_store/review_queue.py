@@ -165,10 +165,12 @@ def get_run(run_id: int):
 # rule (for the rule text the queue shows). ``rule_text`` is NULL for an
 # integrity finding.
 _FINDING_SELECT = (
-    "SELECT f.*, run.dataset_id AS dataset_id, rule.text AS rule_text "
+    "SELECT f.*, run.dataset_id AS dataset_id, rule.text AS rule_text, "
+    "m.file_extension AS file_extension "
     "FROM review_finding f "
     "JOIN review_run run ON run.id = f.run_id "
-    "LEFT JOIN review_rule rule ON rule.id = f.rule_id"
+    "LEFT JOIN review_rule rule ON rule.id = f.rule_id "
+    "LEFT JOIN media m ON m.id = f.media_id"
 )
 
 

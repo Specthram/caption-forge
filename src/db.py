@@ -97,7 +97,25 @@ CREATE TABLE IF NOT EXISTS media (
     crop_rect TEXT,
     -- The aspect ratio the rectangle was locked to ('free', '1:1', '16:9'
     -- ...): UI state, restored when the crop is reopened for editing.
-    crop_ratio TEXT
+    crop_ratio TEXT,
+    -- Virtual video clip alias (see src.clips). A NON-NULL clip_range marks a
+    -- row carrying a parent_media_id as a *clip* rather than an image crop:
+    -- the JSON ``{"start","end"}`` in/out points, in seconds of the source
+    -- video, alongside the crop_rect the segment is cropped to. Unlike a crop
+    -- a clip is never materialized ahead of time -- ffmpeg renders it into
+    -- the deploy folder at deploy time -- so its effective file is its
+    -- parent's. Its sha256 digests everything that changes the rendered
+    -- segment (range, rectangle, target fps, audio flag).
+    clip_range TEXT,
+    -- The target fps the clip's frame count is counted in (16 for Wan, 24 for
+    -- LTX, free in custom mode), and whether its audio track is dropped.
+    clip_fps REAL,
+    clip_mute INTEGER NOT NULL DEFAULT 0,
+    -- Per-video training profile, set on the *source* video row and inherited
+    -- by the editor when a new clip is framed: the profile key ('wan', 'ltx',
+    -- 'custom') and the target fps it resolves to.
+    fps_mode TEXT,
+    target_fps REAL
 );
 
 -- Per-media, per-metric quality scores. A media carries one row per quality
@@ -205,6 +223,7 @@ CREATE TABLE IF NOT EXISTS dataset (
     description TEXT,
     deploy_name TEXT,
     deploy_resolution INTEGER NOT NULL DEFAULT 1280,
+    deploy_split_audio INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -812,6 +831,12 @@ def ensure_database(db_path=None):
                 "deploy_resolution",
                 "deploy_resolution INTEGER NOT NULL DEFAULT 1280",
             )
+            _ensure_column(
+                conn,
+                "dataset",
+                "deploy_split_audio",
+                "deploy_split_audio INTEGER NOT NULL DEFAULT 0",
+            )
             for column, definition in (
                 ("favorite", "favorite INTEGER NOT NULL DEFAULT 0"),
                 ("width", "width INTEGER"),
@@ -831,6 +856,13 @@ def ensure_database(db_path=None):
                 ),
                 ("crop_rect", "crop_rect TEXT"),
                 ("crop_ratio", "crop_ratio TEXT"),
+                # Video alias (see src.clips): a crop row with a clip_range is
+                # a trimmed segment, not a still rectangle.
+                ("clip_range", "clip_range TEXT"),
+                ("clip_fps", "clip_fps REAL"),
+                ("clip_mute", "clip_mute INTEGER NOT NULL DEFAULT 0"),
+                ("fps_mode", "fps_mode TEXT"),
+                ("target_fps", "target_fps REAL"),
                 # Watermark "flatten to disk": the media's virtual patches were
                 # baked into its source file. wm_flat_sha keeps the pre-flatten
                 # content sha so a revert restores both the bytes (from the

@@ -40,6 +40,10 @@ class ProfileBody(BaseModel):
     think: str | None = None
     max_tok: int | None = None
     img_res: int | None = None
+    # Video frame sampling: fps sampled, seconds covered, frame size (px).
+    vid_fps: float | None = None
+    vid_secs: int | None = None
+    vid_res: int | None = None
     prompt: str | None = None
     role: str | None = None
 
@@ -76,6 +80,18 @@ class SaveCaptionBody(BaseModel):
     amend: bool = False
 
 
+class ReplaceCaptionsBody(BaseModel):
+    """Body for a dataset-wide literal search and replace on captions.
+
+    ``find`` is matched literally (never as a regex); an empty term is a
+    no-op. Each modified caption is saved as a new revision.
+    """
+
+    find: str
+    replace: str = ""
+    ignore_case: bool = True
+
+
 class SelectRevisionBody(BaseModel):
     """Body for pinning/following a caption revision."""
 
@@ -101,11 +117,16 @@ class DeployNameBody(BaseModel):
 
 
 class SavePromptBody(BaseModel):
-    """Body for saving a user prompt preset for a model type."""
+    """Body for saving a user prompt preset for a model type.
+
+    A preset carries both texts: ``prompt`` for photos, ``video_prompt`` for
+    video clips and virtual aliases.
+    """
 
     model_type: str
     title: str
     prompt: str
+    video_prompt: str = ""
 
 
 class GenModeBody(BaseModel):
@@ -124,7 +145,11 @@ class GenerateBody(BaseModel):
     caption_type: str
     media_ids: list[int] | None = None  # None = the whole dataset
     exclude_ids: list[int] | None = None  # locked media, never captioned
+    # The active preset's two prompts: each media is routed to the right one
+    # at run time (photos → prompt, clips and video aliases → video_prompt).
+    # An empty video_prompt falls back to the factory video text.
     prompt: str
+    video_prompt: str = ""
     # Captioner profile: generation params (temperature, thinking, image
     # size, max tokens) come from it, and the job lazy-swaps it into VRAM
     # when a different profile is resident. None = use the loaded model
@@ -284,6 +309,7 @@ class DatasetUpdateBody(BaseModel):
     name: str | None = None
     deploy_name: str | None = None
     deploy_resolution: int | None = None
+    deploy_split_audio: bool | None = None
 
 
 class MediaIdsBody(BaseModel):
@@ -601,6 +627,51 @@ class CropPlaceBody(BaseModel):
 
     dataset_id: int
     mode: str = "replace"
+
+
+class ClipRange(BaseModel):
+    """A video alias's in/out points, in seconds of the source."""
+
+    start: float
+    end: float
+
+
+class ClipCreateBody(BaseModel):
+    """Body for creating a video alias and placing it in a dataset."""
+
+    media_id: int
+    range: ClipRange
+    rect: CropRect | None = None
+    ratio: str = "free"
+    fps: float | None = None
+    mute: bool = False
+    dataset_id: int
+    # "replace" swaps the source video's dataset entry, "beside" keeps both.
+    mode: str = "replace"
+
+
+class ClipUpdateBody(BaseModel):
+    """Body for re-editing a video alias; omitted fields keep their value."""
+
+    range: ClipRange | None = None
+    rect: CropRect | None = None
+    ratio: str | None = None
+    fps: float | None = None
+    mute: bool | None = None
+
+
+class ClipPlaceBody(BaseModel):
+    """Body for adding an existing video alias to a dataset."""
+
+    dataset_id: int
+    mode: str = "replace"
+
+
+class ClipConfigBody(BaseModel):
+    """Body for setting a video's training profile (Wan / LTX / custom)."""
+
+    mode: str | None = None
+    fps: float | None = None
 
 
 class WatermarkBox(BaseModel):

@@ -25,7 +25,9 @@ def crop_card(item: dict) -> dict | None:
     to reopen the overlay on the right frame.
     """
     parent_id = item.get("parent_media_id")
-    if not parent_id:
+    # A video alias also carries a parent and a rectangle, but it is not a
+    # crop: it badges itself with its segment (see clips.clip_card).
+    if not parent_id or item.get("clip_range"):
         return None
     return {
         "parent_media_id": parent_id,

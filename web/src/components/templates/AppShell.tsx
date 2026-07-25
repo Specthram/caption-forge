@@ -5,6 +5,7 @@ import { colors, font } from "../../design/tokens";
 import { useJobsSocket } from "../../hooks/useJobsSocket";
 import { useKeyboard } from "../../hooks/useKeyboard";
 import { CropOverlay } from "../organisms/CropOverlay";
+import { VideoAliasOverlay } from "../organisms/VideoAliasOverlay";
 import { GroundingModal } from "../organisms/GroundingModal";
 import { JobsDrawer } from "../organisms/JobsDrawer";
 import { SearchOverlay } from "../organisms/SearchOverlay";
@@ -44,6 +45,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <LookalikeCompare />
       <GroundingModal />
       <CropOverlay />
+      <VideoAliasOverlay />
       <WatermarkLab />
     </div>
   );

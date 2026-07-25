@@ -22,7 +22,12 @@ import type {
   AutobuildUpgrades,
   CaptionGrid,
   CaptionGroundingResponse,
+  CaptionReplaceCount,
   CaptionScoreReport,
+  DatasetVideoConfig,
+  ClipMode,
+  ClipRange,
+  ClipSource,
   ComposeCandidatesPage,
   ComposePreview,
   Crop,
@@ -30,6 +35,7 @@ import type {
   CropRect,
   CropSource,
   DatasetInfo,
+  DatasetMediaCounts,
   FileListing,
   FolderListing,
   FolderMapping,
@@ -72,6 +78,8 @@ import type {
   TagListPage,
   TaggerModels,
   Triggerword,
+  VideoClip,
+  VideoConfig,
   WatermarkBox,
   WatermarkConfig,
   WatermarkInventory,
@@ -87,6 +95,9 @@ export interface GridParams {
   offset: number;
   limit: number;
   quality_metric: string;
+  /** Live Search & replace term: keeps only captions that literally match. */
+  search: string;
+  search_ignore_case: boolean;
 }
 
 // -- Queries ----------------------------------------------------------------
@@ -102,6 +113,19 @@ export function useDatasets() {
   return useQuery({
     queryKey: ["datasets"],
     queryFn: () => api.get<{ datasets: DatasetInfo[] }>("/datasets"),
+  });
+}
+
+/**
+ * How many photos and clips a dataset links — the Image / Video prompt tab
+ * badges. Two COUNT queries, no paging.
+ */
+export function useDatasetMediaCounts(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["dataset-media-counts", datasetId],
+    queryFn: () =>
+      api.get<DatasetMediaCounts>(`/datasets/${datasetId}/media/counts`),
+    enabled: datasetId != null,
   });
 }
 
@@ -568,6 +592,54 @@ export function useSaveCaption() {
   });
 }
 
+/** Live count of what a dataset-wide search term would hit. */
+export function useReplacePreview(
+  datasetId: number | null,
+  captionType: string,
+  find: string,
+  ignoreCase: boolean,
+) {
+  return useQuery({
+    queryKey: ["replace-preview", datasetId, captionType, find, ignoreCase],
+    queryFn: () =>
+      api.get<CaptionReplaceCount>("/captions/replace/preview", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+        find,
+        ignore_case: ignoreCase,
+      }),
+    enabled: datasetId != null && find.length > 0,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useReplaceAll() {
+  const invalidate = useCaptionInvalidator();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      caption_type: string;
+      find: string;
+      replace: string;
+      ignore_case: boolean;
+    }) =>
+      api.post<CaptionReplaceCount>(
+        "/captions/replace",
+        {
+          find: vars.find,
+          replace: vars.replace,
+          ignore_case: vars.ignore_case,
+        },
+        { dataset_id: vars.dataset_id, caption_type: vars.caption_type },
+      ),
+    onSuccess: () => {
+      invalidate();
+      client.invalidateQueries({ queryKey: ["replace-preview"] });
+    },
+  });
+}
+
 export function useSelectRevision() {
   const invalidate = useCaptionInvalidator();
   return useMutation({
@@ -596,8 +668,10 @@ export function useSetRepeats() {
   });
 }
 
+/** Toggle a media's per-dataset exclusion (greyed in the grid, not deployed). */
 export function useSetHidden() {
   const invalidate = useCaptionInvalidator();
+  const client = useQueryClient();
   return useMutation({
     mutationFn: (vars: { key: string; dataset_id: number; hidden: boolean }) =>
       api.post(
@@ -605,7 +679,11 @@ export function useSetHidden() {
         { hidden: vars.hidden },
         { dataset_id: vars.dataset_id },
       ),
-    onSuccess: invalidate,
+    onSuccess: (_data, vars) => {
+      invalidate();
+      // The Datasets grid paints the flag too, and it is a separate cache.
+      client.invalidateQueries({ queryKey: ["dataset-media", vars.dataset_id] });
+    },
   });
 }
 
@@ -776,7 +854,10 @@ export interface GenerateVars {
   caption_type: string;
   media_ids: number[] | null;
   exclude_ids: number[] | null;
+  /** The preset's image prompt — applied to photos. */
   prompt: string;
+  /** The preset's video prompt — applied to clips and virtual aliases. */
+  video_prompt: string;
   /** Captioner profile: generation params come from it (lazy-swapped). */
   profile_id: number | null;
   seed: number | null;
@@ -1152,6 +1233,7 @@ export function useSavePrompt() {
       model_type: string;
       title: string;
       prompt: string;
+      video_prompt: string;
     }) => api.post("/prompts", vars),
     onSuccess: (_data, vars) =>
       client.invalidateQueries({
@@ -1184,14 +1266,23 @@ export function useDatasetMedia(
   offset: number,
   limit: number,
   qualityMetric: string,
+  mediaType: string = "all",
 ) {
   return useQuery({
-    queryKey: ["dataset-media", datasetId, offset, limit, qualityMetric],
+    queryKey: [
+      "dataset-media",
+      datasetId,
+      offset,
+      limit,
+      qualityMetric,
+      mediaType,
+    ],
     queryFn: () =>
       api.get<MediaGridPage>(`/datasets/${datasetId}/media`, {
         offset,
         limit,
         quality_metric: qualityMetric,
+        media_type: mediaType,
       }),
     enabled: datasetId != null,
     placeholderData: (prev) => prev,
@@ -1293,6 +1384,184 @@ export function useDeleteCrop() {
   });
 }
 
+// -- Clips (virtual video aliases) -------------------------------------------
+
+/**
+ * A clip touches exactly what a crop does, plus the source's own clip list
+ * and its target-fps configuration, so each mutation drops all of them.
+ */
+function useClipInvalidator() {
+  const client = useQueryClient();
+  return () => {
+    client.invalidateQueries({ queryKey: ["dataset-media"] });
+    client.invalidateQueries({ queryKey: ["caption-grid"] });
+    client.invalidateQueries({ queryKey: ["media-detail"] });
+    client.invalidateQueries({ queryKey: ["media-full"] });
+    client.invalidateQueries({ queryKey: ["clips"] });
+    client.invalidateQueries({ queryKey: ["clip-source"] });
+    client.invalidateQueries({ queryKey: ["datasets"] });
+  };
+}
+
+/**
+ * The video aliases of a media's *source*, marked against the dataset in
+ * view. Focus the video or one of its segments: the same list comes back.
+ */
+export function useClips(mediaId: number | null, datasetId: number | null) {
+  return useQuery({
+    queryKey: ["clips", mediaId, datasetId],
+    queryFn: () =>
+      api.get<{ clips: VideoClip[] }>("/clips", {
+        media_id: mediaId,
+        dataset_id: datasetId,
+      }),
+    enabled: mediaId != null,
+  });
+}
+
+/**
+ * The source video the editor frames; only fetched while it is open.
+ *
+ * The timing is probed on every call (an unindexed video has no duration
+ * stored), so the answer is kept fresh for a while rather than re-probed on
+ * each remount of the overlay.
+ */
+export function useClipSource(mediaId: number | null) {
+  return useQuery({
+    queryKey: ["clip-source", mediaId],
+    queryFn: () => api.get<ClipSource>(`/clips/source/${mediaId}`),
+    enabled: mediaId != null,
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+/**
+ * The source's audio envelope, for the timeline's waveform layer.
+ *
+ * Extracting it decodes the whole audio track, so it is fetched once per
+ * video and never refetched: an empty `bars` list (no audio, no ffmpeg) is a
+ * legitimate answer the timeline simply draws nothing for.
+ */
+export function useClipWaveform(mediaId: number | null) {
+  return useQuery({
+    queryKey: ["clip-waveform", mediaId],
+    queryFn: () =>
+      api.get<{ bars: number[] }>(`/clips/waveform/${mediaId}`),
+    enabled: mediaId != null,
+    staleTime: Infinity,
+    gcTime: 30 * 60 * 1000,
+    retry: false,
+  });
+}
+
+export interface ClipBody {
+  range: ClipRange;
+  rect: CropRect;
+  ratio: CropRatio;
+  fps: number;
+  mute: boolean;
+}
+
+export function useCreateClip() {
+  const invalidate = useClipInvalidator();
+  return useMutation({
+    mutationFn: (
+      vars: ClipBody & {
+        media_id: number;
+        dataset_id: number;
+        mode: "replace" | "beside";
+      },
+    ) => api.post<VideoClip>("/clips", vars),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateClip() {
+  const invalidate = useClipInvalidator();
+  return useMutation({
+    mutationFn: (vars: { id: number } & Partial<ClipBody>) => {
+      const { id, ...body } = vars;
+      return api.post<VideoClip>(`/clips/${id}`, body);
+    },
+    onSuccess: invalidate,
+  });
+}
+
+export function usePlaceClip() {
+  const invalidate = useClipInvalidator();
+  return useMutation({
+    mutationFn: (vars: {
+      id: number;
+      dataset_id: number;
+      mode: "replace" | "beside";
+    }) =>
+      api.post(`/clips/${vars.id}/place`, {
+        dataset_id: vars.dataset_id,
+        mode: vars.mode,
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteClip() {
+  const invalidate = useClipInvalidator();
+  return useMutation({
+    mutationFn: (id: number) => api.del(`/clips/${id}`),
+    onSuccess: invalidate,
+  });
+}
+
+/** The profile a dataset's videos share, or how they diverge. */
+export function useDatasetVideoConfig(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["dataset-video-config", datasetId],
+    queryFn: () =>
+      api.get<DatasetVideoConfig>(`/clips/config/dataset/${datasetId}`),
+    enabled: datasetId != null,
+  });
+}
+
+/** Apply one training profile to every video of a dataset at once. */
+export function useSetDatasetVideoConfig() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      mode?: ClipMode;
+      fps?: number;
+    }) =>
+      api.post<DatasetVideoConfig>(
+        `/clips/config/dataset/${vars.dataset_id}`,
+        { mode: vars.mode ?? null, fps: vars.fps ?? null },
+      ),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["dataset-video-config"] });
+      client.invalidateQueries({ queryKey: ["clip-source"] });
+      client.invalidateQueries({ queryKey: ["clips"] });
+    },
+  });
+}
+
+/** Set a video's training profile (Wan / LTX / custom and its target fps). */
+export function useSetVideoConfig() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      media_id: number;
+      mode?: ClipMode;
+      fps?: number;
+    }) =>
+      api.post<VideoConfig>(`/clips/config/${vars.media_id}`, {
+        mode: vars.mode ?? null,
+        fps: vars.fps ?? null,
+      }),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["clip-source"] });
+      client.invalidateQueries({ queryKey: ["clips"] });
+    },
+  });
+}
+
 /** The composer's candidate query — every filter of the left rail. */
 export interface ComposeParams {
   offset: number;
@@ -1386,11 +1655,13 @@ export function useUpdateDataset() {
       name?: string;
       deploy_name?: string;
       deploy_resolution?: number;
+      deploy_split_audio?: boolean;
     }) =>
       api.post(`/datasets/${vars.id}`, {
         name: vars.name ?? null,
         deploy_name: vars.deploy_name ?? null,
         deploy_resolution: vars.deploy_resolution ?? null,
+        deploy_split_audio: vars.deploy_split_audio ?? null,
       }),
     onSuccess: invalidate,
   });
@@ -1779,6 +2050,8 @@ export interface LibraryFilters {
   favorites_only: boolean;
   sort: string;
   quality_metric: string;
+  /** "all" | "img" | "vid" — the grid's media-type filter. */
+  media_type: string;
 }
 
 export function useLibraryGrid(filters: LibraryFilters) {

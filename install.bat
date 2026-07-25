@@ -13,38 +13,77 @@ echo.
 echo This will create a local Python environment in .\venv and
 echo install Caption Forge and its dependencies.
 echo.
-echo Requirements: Python 3.12 and an NVIDIA GPU with up-to-date
-echo drivers (CUDA 12.x).
+echo Requirements: Python 3.11-3.14 (3.12 recommended) and an NVIDIA GPU
+echo with up-to-date drivers (CUDA 12.x).
+echo.
+echo ==========================================================
+echo   Checking prerequisites
+echo ==========================================================
 echo.
 
-REM --- Python 3.12 check (required by the CUDA llama-cpp wheel) ---
-py -3.12 --version >nul 2>&1
-if %errorlevel% neq 0 (
-    echo ERROR: Python 3.12 was not found via the 'py' launcher.
-    echo Install Python 3.12 from https://www.python.org/downloads/
-    echo then run this installer again.
+REM --- Python check: pick a supported interpreter via the 'py' launcher ---
+REM Preference order favours the most battle-tested build first. The chosen
+REM version drives both the venv and the llama-cpp wheel ABI (cpXY), so it
+REM must stay consistent across every 'py -!PYVER!' call below.
+set "PYVER="
+for %%p in (3.12 3.13 3.11 3.14) do (
+    if not defined PYVER (
+        py -%%p --version >nul 2>&1
+        if !errorlevel! equ 0 set "PYVER=%%p"
+    )
+)
+if not defined PYVER (
+    echo ERROR: no supported Python found via the 'py' launcher.
+    echo Install Python 3.11, 3.12, 3.13 or 3.14 (3.12 recommended) from
+    echo https://www.python.org/downloads/ then run this installer again.
     echo.
     pause
     exit /b 1
 )
-for /f "delims=" %%v in ('py -3.12 --version') do echo Found %%v
+for /f "delims=" %%v in ('py -!PYVER! --version') do echo Found %%v
 echo.
 
-REM --- CUDA version choice ---
-echo Which CUDA build should be installed?
-echo   [1] CUDA 12.8  (recommended - RTX 20/30/40/50 series)
-echo   [2] CUDA 12.6  (RTX 20/30/40 series)
-echo   [3] CUDA 12.4  (older drivers)
-echo.
-echo If unsure, choose 1. RTX 50-series (5080, 5090...) REQUIRES 12.8.
-set "CUDA=128"
-set /p "SEL=Enter choice [1-3] (default 1): "
-if "!SEL!"=="2" set "CUDA=126"
-if "!SEL!"=="3" set "CUDA=124"
-echo Selected: CUDA 12.!CUDA:~-1!  (cu!CUDA!)
+REM --- Node.js / npm check (needed to build the React UI) ---
+REM Non-fatal: the Python backend installs fine without it. Record SKIP_WEB
+REM so the React build section below is skipped instead of failing late.
+set "SKIP_WEB="
+where node >nul 2>&1
+if errorlevel 1 set "SKIP_WEB=1"
+if not defined SKIP_WEB (
+    where npm >nul 2>&1
+    if errorlevel 1 set "SKIP_WEB=1"
+)
+if defined SKIP_WEB (
+    echo WARNING: Node.js / npm not found on PATH.
+    echo The Python backend will still be installed, but the React UI needs a
+    echo build. Install Node.js 20+ from https://nodejs.org/ then run:
+    echo     cd web ^&^& npm ci ^&^& npm run build
+) else (
+    for /f "delims=" %%v in ('node --version') do echo Found Node %%v
+)
 echo.
 
-REM --- GGUF support choice ---
+REM --- NVIDIA GPU check (the CUDA torch / llama-cpp builds need a driver) ---
+where nvidia-smi >nul 2>&1
+if errorlevel 1 (
+    echo WARNING: nvidia-smi not found - no NVIDIA driver detected.
+    echo Caption Forge needs an NVIDIA GPU with CUDA 12.x drivers; the CUDA
+    echo builds will not run on a CPU-only machine.
+    set "GPUOK=N"
+    set /p "GPUOK=Continue anyway? [y/N] (default N): "
+    if /i not "!GPUOK!"=="y" (
+        echo Aborting. Install NVIDIA drivers, then re-run this installer.
+        echo.
+        pause
+        exit /b 1
+    )
+) else (
+    echo Found NVIDIA driver:
+    nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+)
+echo.
+
+REM --- GGUF support choice (asked first: it drives CUDA auto-detection) ---
 echo GGUF support lets you caption with .gguf vision models (Qwen3-VL,
 echo Gemma...). It installs llama-cpp-python (JamePeng CUDA build, ~330 MB).
 echo Skip it if you only use .safetensors models.
@@ -60,10 +99,54 @@ if /i "!GGUF!"=="Y" (
 )
 echo.
 
+REM --- CUDA build auto-detection ---
+REM resolve_cuda.py reads the driver's CUDA ceiling from nvidia-smi and prints
+REM the highest stable torch tag plus (with --gguf) the highest llama-cpp tag,
+REM each capped at that ceiling. torch and llama-cpp are independent CUDA
+REM builds, so their tags may differ. Falls back to a manual menu on failure.
+set "GGFLAG="
+if /i "!GGUF!"=="Y" set "GGFLAG=--gguf"
+set "CUDA="
+set "LCUDA="
+for /f "usebackq tokens=1,2 delims= " %%a in (`py -!PYVER! tools\resolve_cuda.py !GGFLAG! 2^>nul`) do (
+    set "CUDA=%%a"
+    set "LCUDA=%%b"
+)
+REM Strip the leading 'cu' from the printed tags (cu130 -> 130).
+if defined CUDA set "CUDA=!CUDA:cu=!"
+if defined LCUDA set "LCUDA=!LCUDA:cu=!"
+
+if defined CUDA (
+    if /i "!GGUF!"=="Y" (
+        echo Detected CUDA ceiling: torch cu!CUDA!, llama-cpp cu!LCUDA!.
+    ) else (
+        echo Detected CUDA ceiling: torch cu!CUDA!.
+    )
+    set "OVR="
+    set /p "OVR=Press Enter to accept, or type another torch CUDA (e.g. 128): "
+    if defined OVR set "CUDA=!OVR!"
+) else (
+    echo Could not auto-detect a CUDA build. Choose one manually:
+    echo   [1] CUDA 12.8  (recommended - RTX 20/30/40/50 series)
+    echo   [2] CUDA 12.6  (RTX 20/30/40 series)
+    echo   [3] CUDA 12.4  (older drivers)
+    echo.
+    echo If unsure, choose 1. RTX 50-series (5080, 5090...) REQUIRES 12.8.
+    set "CUDA=128"
+    set /p "SEL=Enter choice [1-3] (default 1): "
+    if "!SEL!"=="2" set "CUDA=126"
+    if "!SEL!"=="3" set "CUDA=124"
+)
+REM llama-cpp falls back to the torch tag when its own tag is unknown.
+if not defined LCUDA set "LCUDA=!CUDA!"
+if "!LCUDA!"=="-" set "LCUDA=!CUDA!"
+echo Using torch cu!CUDA!  /  llama-cpp cu!LCUDA!
+echo.
+
 REM --- Virtual environment ---
 if not exist ".\venv\Scripts\activate.bat" (
-    echo Creating virtual environment with Python 3.12...
-    py -3.12 -m venv venv
+    echo Creating virtual environment with Python !PYVER!...
+    py -!PYVER! -m venv venv
     if !errorlevel! neq 0 (
         echo FAILED to create the virtual environment.
         pause
@@ -99,17 +182,17 @@ REM --- GGUF support (optional) ---
 if /i not "!GGUF!"=="Y" goto done
 
 echo.
-echo Resolving llama-cpp-python wheel for cu!CUDA!...
+echo Resolving llama-cpp-python wheel for cu!LCUDA!...
 set "WHL_URL="
 set "WHL_SHA="
 set "WHL_NAME="
-for /f "usebackq tokens=1,2,3 delims= " %%a in (`py -3.12 tools\resolve_llama_wheel.py cu!CUDA! "!LLVER!"`) do (
+for /f "usebackq tokens=1,2,3 delims= " %%a in (`py -!PYVER! tools\resolve_llama_wheel.py cu!LCUDA! "!LLVER!"`) do (
     set "WHL_URL=%%a"
     set "WHL_SHA=%%b"
     set "WHL_NAME=%%c"
 )
 if not defined WHL_URL (
-    echo Could not find a matching llama-cpp wheel for cu!CUDA! !LLVER!.
+    echo Could not find a matching llama-cpp wheel for cu!LCUDA! !LLVER!.
     echo Check your CUDA choice / version, or see the JamePeng releases:
     echo   https://github.com/JamePeng/llama-cpp-python/releases
     pause
@@ -158,16 +241,12 @@ echo.
 echo ==========================================================
 echo   React front-end setup (web\)
 echo ==========================================================
-where node >nul 2>&1
-if errorlevel 1 (
-    echo.
-    echo WARNING: Node.js was not found on PATH.
-    echo The Python backend is installed, but the React UI needs a build.
-    echo Install Node.js 20+ from https://nodejs.org/ then run:
+if defined SKIP_WEB (
+    echo Skipping the React build - Node.js / npm was not found earlier.
+    echo After installing Node.js 20+, run:
     echo     cd web ^&^& npm ci ^&^& npm run build
     goto finish
 )
-for /f "delims=" %%v in ('node --version') do echo Found Node %%v
 pushd web
 echo Installing npm dependencies...
 call npm ci

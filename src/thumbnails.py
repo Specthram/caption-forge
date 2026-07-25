@@ -111,6 +111,28 @@ def _generate_image(source_path, dest) -> bool:
     return True
 
 
+def ensure_from_image(image, sha256: str, force: bool = False):
+    """Cache a caller-supplied image as a media's thumbnail; return its path.
+
+    For media whose pixels no file holds: a *video alias* is a segment of its
+    source, so its thumbnail is the first frame of that segment, cropped —
+    handing the source video to :func:`ensure_thumbnail` would cache the whole
+    take's opening frame under the alias's key. ``None`` when the image could
+    not be written.
+    """
+    dest = thumbnail_path(sha256)
+    if dest.exists() and not force:
+        return dest
+    if image is None:
+        return None
+    try:
+        _save(image, dest)
+    except (OSError, ValueError) as exc:
+        logger.warning("Thumbnail write failed for %s: %s", sha256, exc)
+        return None
+    return dest
+
+
 def ensure_thumbnail(source_path, sha256: str, force: bool = False):
     """Return the cached thumbnail for a media, generating it if missing.
 

@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from server.jobs import manager
-from server.routers import crops
+from server.routers import clips, crops
 from server.runners import dataset_report as report_runner
 from server.schemas import (
     ComposePreviewBody,
@@ -34,8 +34,12 @@ def _media_card(item: dict) -> dict:
         "width": item["width"],
         "height": item["height"],
         "favorite": bool(item.get("favorite")),
+        # Per-dataset exclusion flag: absent on library rows (the composer's
+        # candidates), which belong to no dataset yet.
+        "hidden": bool(item.get("hidden")),
         "is_video": is_video_file(f"x.{item['file_extension']}"),
         "crop": crops.crop_card(item),
+        "clip": clips.clip_card(item),
     }
 
 
@@ -50,6 +54,7 @@ def list_datasets() -> dict:
                 "count": store.count_media_in_dataset(row["id"]),
                 "deploy_name": row["deploy_name"] or "",
                 "deploy_resolution": row["deploy_resolution"],
+                "deploy_split_audio": bool(row["deploy_split_audio"]),
             }
             for row in store.list_datasets()
         ]
@@ -74,6 +79,7 @@ def update_dataset(dataset_id: int, body: DatasetUpdateBody) -> dict:
         name=body.name,
         deploy_name=body.deploy_name,
         deploy_resolution=body.deploy_resolution,
+        deploy_split_audio=body.deploy_split_audio,
     )
     return {"ok": True}
 
@@ -91,13 +97,36 @@ def dataset_media(
     offset: int = 0,
     limit: int = 60,
     quality_metric: str | None = None,
+    media_type: str = store.MEDIA_TYPE_ANY,
 ) -> dict:
     """Return one page of a dataset's media as cards."""
-    total = store.count_media_in_dataset(dataset_id)
+    total = store.count_media_in_dataset(dataset_id, media_type=media_type)
     page = store.media_in_dataset_page(
-        dataset_id, offset, limit, quality_metric_selected=quality_metric
+        dataset_id,
+        offset,
+        limit,
+        quality_metric_selected=quality_metric,
+        media_type=media_type,
     )
     return {"total": total, "items": [_media_card(item) for item in page]}
+
+
+@router.get("/{dataset_id}/media/counts")
+def dataset_media_counts(dataset_id: int) -> dict:
+    """Return how many photos and how many clips the dataset links.
+
+    Feeds the Caption panel's Image / Video prompt tabs: each badge shows
+    how many media the tab's prompt will be applied to. Video aliases count
+    as videos (they carry their source clip's extension).
+    """
+    return {
+        "images": store.count_media_in_dataset(
+            dataset_id, media_type=store.MEDIA_TYPE_IMAGE
+        ),
+        "videos": store.count_media_in_dataset(
+            dataset_id, media_type=store.MEDIA_TYPE_VIDEO
+        ),
+    }
 
 
 @router.post("/{dataset_id}/media")

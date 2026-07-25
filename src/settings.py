@@ -22,7 +22,6 @@ from src.constants import (
     DEFAULT_THINK_MODE,
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_MAX_SECONDS,
-    DEFAULT_VIDEO_PROMPT,
     DEFAULT_VIDEO_RESOLUTION,
     DEFAULT_OWLV2_MODEL,
     DEFAULT_OWLV2_QUERIES,
@@ -62,11 +61,21 @@ from src.tagger import (
 MIN_IMAGE_SIZE = 256
 MAX_ALLOWED_IMAGE_SIZE = 4096
 
-# Sane bounds for video frame sampling.
-MIN_VIDEO_FPS = 0.1
-MAX_VIDEO_FPS = 30.0
-MIN_VIDEO_SECONDS = 0.5
+# Sane bounds for video frame sampling (per model profile, see
+# :mod:`src.model_profiles`). The frame resolution shares the image-size
+# stepping so a slider lands on round values.
+MIN_VIDEO_FPS = 0.5
+# Past cinema rate (24) and PAL (25), so any common source can be sampled
+# frame-for-frame. The high end is only usable on short windows — frame count
+# is fps * seconds, and every frame costs context (see DEFAULT_GGUF_N_CTX in
+# src.constants).
+MAX_VIDEO_FPS = 25.0
+VIDEO_FPS_STEP = 0.5
+MIN_VIDEO_SECONDS = 1.0
 MAX_VIDEO_SECONDS = 3600.0
+MIN_VIDEO_RES = 256
+MAX_VIDEO_RES = 1024
+VIDEO_RES_STEP = 64
 
 # Sane bounds for the GGUF context window (tokens).
 MIN_GGUF_N_CTX = 2048
@@ -89,14 +98,14 @@ _FACTORY_DEFAULTS = {
     "device": "cuda",  # "cuda" | "cpu" — enforced, never a silent fallback
     "gguf_n_ctx": DEFAULT_GGUF_N_CTX,
     "caption_image_size": MAX_IMAGE_SIZE,
-    "video_resolution": DEFAULT_VIDEO_RESOLUTION,
-    "video_fps": DEFAULT_VIDEO_FPS,
-    "video_max_seconds": DEFAULT_VIDEO_MAX_SECONDS,
-    "video_prompt": DEFAULT_VIDEO_PROMPT,
     "caption_extensions": list(DEFAULT_CAPTION_EXTENSIONS),
     # Deploy target. Empty = unset; each dataset mirrors into
     # ``<deploy_dir>/<dataset_name>/``.
     "deploy_dir": "",
+    # Folder holding the ffmpeg/ffprobe binaries. Empty = look them up in the
+    # PATH. Video aliases (see src.clips) need both: ffprobe reads a source's
+    # timing, ffmpeg renders the trimmed segment at deploy.
+    "ffmpeg_dir": "",
     # Folder of watermark YOLO ``.pt`` weights (see src.watermark_detect).
     # Defaults to app models/; the selected filename is a Lab pref, not here.
     "watermark_models_dir": str(MODELS_DIR),
@@ -267,21 +276,25 @@ def clamp_image_size(value, default: int = MAX_IMAGE_SIZE) -> int:
 def clamp_video_resolution(
     value, default: int = DEFAULT_VIDEO_RESOLUTION
 ) -> int:
-    """Parse a user-supplied video frame size and clamp it to a sane range."""
+    """Clamp a video frame size to the profile slider's range and step."""
     try:
         size = int(float(str(value).strip()))
     except (ValueError, TypeError):
         return default
-    return max(64, min(size, MAX_ALLOWED_IMAGE_SIZE))
+    size = max(MIN_VIDEO_RES, min(size, MAX_VIDEO_RES))
+    return MIN_VIDEO_RES + round((size - MIN_VIDEO_RES) / VIDEO_RES_STEP) * (
+        VIDEO_RES_STEP
+    )
 
 
 def clamp_video_fps(value, default: float = DEFAULT_VIDEO_FPS) -> float:
-    """Parse a user-supplied sampling FPS and clamp it to a sane range."""
+    """Clamp a sampling FPS to the profile slider's range and step."""
     try:
         fps = float(str(value).strip())
     except (ValueError, TypeError):
         return default
-    return max(MIN_VIDEO_FPS, min(fps, MAX_VIDEO_FPS))
+    fps = max(MIN_VIDEO_FPS, min(fps, MAX_VIDEO_FPS))
+    return round(fps / VIDEO_FPS_STEP) * VIDEO_FPS_STEP
 
 
 def clamp_video_max_seconds(
@@ -389,6 +402,16 @@ def get_deploy_dir() -> Path | None:
     """
     raw = str(load_settings().get("deploy_dir", "")).strip()
     return Path(raw) if raw else None
+
+
+def get_ffmpeg_dir() -> str:
+    """Return the folder holding ffmpeg/ffprobe, or "" to use the PATH.
+
+    Read by :func:`src.clips.binary`, which falls back to a ``PATH`` lookup
+    when this is empty — the usual case on a machine with a system-wide
+    install.
+    """
+    return str(load_settings().get("ffmpeg_dir", "")).strip()
 
 
 def get_hf_token() -> str:
@@ -840,29 +863,3 @@ def get_caption_image_size() -> int:
     return clamp_image_size(
         load_settings().get("caption_image_size", MAX_IMAGE_SIZE)
     )
-
-
-def get_video_resolution() -> int:
-    """Return the validated longest-side size (px) for video frames."""
-    return clamp_video_resolution(
-        load_settings().get("video_resolution", DEFAULT_VIDEO_RESOLUTION)
-    )
-
-
-def get_video_fps() -> float:
-    """Return the validated frames-per-second sampled from video."""
-    return clamp_video_fps(load_settings().get("video_fps", DEFAULT_VIDEO_FPS))
-
-
-def get_video_max_seconds() -> float:
-    """Return the validated max video duration (seconds) to sample."""
-    return clamp_video_max_seconds(
-        load_settings().get("video_max_seconds", DEFAULT_VIDEO_MAX_SECONDS)
-    )
-
-
-def get_video_prompt() -> str:
-    """Return the editable video-caption prompt body (factory fallback)."""
-    prompt = load_settings().get("video_prompt", DEFAULT_VIDEO_PROMPT)
-    text = str(prompt).strip()
-    return text or DEFAULT_VIDEO_PROMPT

@@ -16,6 +16,7 @@ import {
   useDeleteDataset,
   useRemoveDatasetMedia,
   useRemoveTriggerword,
+  useSetHidden,
   useTriggerwords,
   useUpdateDataset,
 } from "../api/hooks";
@@ -28,6 +29,7 @@ import { Button, Label } from "../components/atoms";
 import { TagChip } from "../components/molecules";
 import { GridCard } from "../components/molecules/GridCard";
 import { AutoBuildStudio } from "../components/organisms/AutoBuildStudio";
+import { MEDIA_TYPES } from "../lib/mediaTypes";
 import { DatasetComposerModal } from "../components/organisms/DatasetComposerModal";
 import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
 import { QualityReportTab } from "../components/organisms/QualityReportTab";
@@ -113,6 +115,7 @@ export function DatasetsView() {
   const deleteDataset = useDeleteDataset();
   const updateDataset = useUpdateDataset();
   const removeMedia = useRemoveDatasetMedia();
+  const setHidden = useSetHidden();
 
   const [newName, setNewName] = useState("");
   // Inline rename of the active dataset (the ✎ next to the title).
@@ -134,13 +137,20 @@ export function DatasetsView() {
   const [studioNonce, setStudioNonce] = useState(0);
   // Tab, page and focus are restored after a refresh, so they live in the
   // store. Switching dataset resets them (see uiStore.setDataset).
-  const { tab, page, focusKey } = useUiStore((state) => state.datasetsView);
+  const { tab, page, focusKey, mediaType } = useUiStore(
+    (state) => state.datasetsView,
+  );
   const setDatasetsView = useUiStore((state) => state.setDatasetsView);
   const setTab = (next: DatasetTab) => setDatasetsView({ tab: next });
   const setPage = (next: number) => setDatasetsView({ page: next });
+  // Filtering re-slices the set, so the current page number no longer means
+  // anything: rewind to the first page.
+  const setMediaType = (next: string) =>
+    setDatasetsView({ mediaType: next, page: 1 });
   const setFocusKey = (next: string | null) =>
     setDatasetsView({ focusKey: next });
   const openCropOverlay = useUiStore((state) => state.openCrop);
+  const openVideoAlias = useUiStore((state) => state.openVideoAlias);
   const reportBadge = useDatasetReport(activeId);
   const captionScoreBadge = useCaptionScoreReport(activeId, captionType);
 
@@ -199,6 +209,7 @@ export function DatasetsView() {
     (page - 1) * PAGE,
     PAGE,
     qualityMetric,
+    mediaType,
   );
 
   // Open the Studio for a fresh build (null) or to re-edit a saved dataset.
@@ -231,6 +242,19 @@ export function DatasetsView() {
       });
     } else {
       openCropOverlay(Number(card.key));
+    }
+  };
+
+  // Same rule for a video: an existing alias reopens the editor on the video
+  // it was cut from, carrying its own segment.
+  const openClip = (card: MediaGridCard) => {
+    if (card.clip) {
+      openVideoAlias(card.clip.parent_media_id, {
+        id: Number(card.key),
+        clip: card.clip,
+      });
+    } else {
+      openVideoAlias(Number(card.key));
     }
   };
 
@@ -458,13 +482,29 @@ export function DatasetsView() {
                   <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
                     <div
                       style={{
-                        fontSize: 11,
-                        color: colors.textFaint,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
                         marginBottom: 8,
                       }}
                     >
-                      Click a card to inspect it · hover for the ✕ to unlink
-                      (the file is kept).
+                      <select
+                        value={mediaType}
+                        onChange={(event) => setMediaType(event.target.value)}
+                        style={typeSelectStyle}
+                      >
+                        {MEDIA_TYPES.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span
+                        style={{ fontSize: 11, color: colors.textFaint }}
+                      >
+                        {total} shown · click a card to inspect it · hover for
+                        the ✕ to unlink (the file is kept).
+                      </span>
                     </div>
                     <div
                       style={{
@@ -489,6 +529,16 @@ export function DatasetsView() {
                           }}
                           onCrop={
                             card.is_video ? undefined : () => openCrop(card)
+                          }
+                          onClip={
+                            card.is_video ? () => openClip(card) : undefined
+                          }
+                          onToggleHidden={() =>
+                            setHidden.mutate({
+                              key: card.key,
+                              dataset_id: active.id,
+                              hidden: !card.hidden,
+                            })
                           }
                         />
                       ))}
@@ -677,4 +727,9 @@ const inputStyle = {
   background: colors.input,
   color: colors.text,
   fontSize: 12,
+} as const;
+
+const typeSelectStyle = {
+  ...inputStyle,
+  cursor: "pointer",
 } as const;

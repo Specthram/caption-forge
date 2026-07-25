@@ -38,6 +38,12 @@ export interface ModelProfile {
   think: string;
   max_tok: number;
   img_res: number;
+  /** Video frame sampling: fps sampled from the clip (0.5–8). */
+  vid_fps: number;
+  /** Seconds of the clip sampled (frames spread evenly over a longer one). */
+  vid_secs: number;
+  /** Longest side (px) each sampled frame is resized to (256–1024). */
+  vid_res: number;
   /** Prompt preset title last used with the profile (auto-remembered). */
   prompt: string;
   /** HF repo already in the local hub cache (always true for local). */
@@ -94,9 +100,15 @@ export interface ModelStatus {
   device: string;
 }
 
+/**
+ * One preset, two prompts: ``prompt`` is applied to photos and
+ * ``video_prompt`` to video clips and virtual aliases, routed by media type
+ * at generation time.
+ */
 export interface PromptPreset {
   title: string;
   prompt: string;
+  video_prompt: string;
   builtin: boolean;
 }
 
@@ -113,6 +125,14 @@ export interface DatasetInfo {
   count: number;
   deploy_name: string;
   deploy_resolution: number;
+  /** Route silent videos to a `_NOAUDIO` sibling folder at deploy time. */
+  deploy_split_audio: boolean;
+}
+
+/** Photo / clip split of a dataset (the prompt tab badges). */
+export interface DatasetMediaCounts {
+  images: number;
+  videos: number;
 }
 
 /** A crop rectangle, in percentages of the source image. */
@@ -168,6 +188,94 @@ export interface CropSource {
   file: string;
 }
 
+/** A video alias's in/out points, in seconds of the source. */
+export interface ClipRange {
+  start: number;
+  end: number;
+}
+
+/** The training profile a video's segments are cut against. */
+export type ClipMode = "wan" | "ltx" | "custom";
+
+/**
+ * What a card or a detail carries when it *is* a video alias: the video it
+ * segments, the in/out points, the rectangle and the target frame rate.
+ * `null` on anything that is not a clip.
+ */
+export interface ClipInfo {
+  parent_media_id: number;
+  range: ClipRange;
+  rect: CropRect;
+  ratio: CropRatio;
+  fps: number;
+  mute: boolean;
+  frames: number;
+  duration: number;
+  width: number;
+  height: number;
+}
+
+/** One video alias of a source video, as listed in the detail panels. */
+export interface VideoClip extends ClipInfo {
+  id: number;
+  deploy_width: number;
+  deploy_height: number;
+  thumb: string;
+  dataset_ids: number[];
+  /** Whether the clip already stands in the dataset being looked at. */
+  in_dataset: boolean;
+}
+
+/** A profile's frame rule and deploy resolution (mirrors src.clips). */
+export interface ClipProfile {
+  fps: number;
+  mod: number;
+  short_side: number;
+  frames: number;
+}
+
+/** A video's own target-fps configuration, resolved against its profile. */
+export interface VideoConfig {
+  media_id: number;
+  mode: ClipMode;
+  fps: number;
+  mod: number;
+  short_side: number;
+  frames: number;
+}
+
+/** What a dataset's videos agree on, for the bulk target-fps bar. */
+export interface DatasetVideoConfig {
+  /** Source videos the bulk control writes to; 0 hides the bar. */
+  videos: number;
+  /** The shared profile key, or "mixed" when they diverge. */
+  mode: ClipMode | "mixed";
+  /** The shared target fps, or null when they diverge. */
+  fps: number | null;
+}
+
+/**
+ * The source video the editor opens on. The timing is probed live (the index
+ * stores none of it) and `ffmpeg` says whether a segment could be deployed at
+ * all — without it the editor refuses to open.
+ */
+export interface ClipSource {
+  media_id: number;
+  name: string;
+  width: number;
+  height: number;
+  duration: number;
+  fps: number;
+  has_audio: boolean;
+  file: string;
+  config: VideoConfig;
+  profiles: Record<ClipMode, ClipProfile>;
+  /** Clean integer decimations of the source rate, offered as chips. */
+  decimations: { fps: number; divisor: number }[];
+  resample: "exact" | "resample" | "upsample";
+  ffmpeg: boolean;
+}
+
 export interface CaptionCard {
   key: string;
   name: string;
@@ -185,6 +293,7 @@ export interface CaptionCard {
   revisions: number;
   revision_pinned: boolean;
   crop: CropInfo | null;
+  clip: ClipInfo | null;
 }
 
 /**
@@ -270,6 +379,8 @@ export interface MediaDetail {
   deploy: string;
   /** Set when the focused media is itself a virtual crop. */
   crop: CropInfo | null;
+  /** Set when the focused media is itself a virtual video alias. */
+  clip: ClipInfo | null;
 }
 
 /**
@@ -343,9 +454,13 @@ export interface MediaGridCard {
   width: number | null;
   height: number | null;
   favorite: boolean;
+  /** Hidden inside the dataset: greyed in the grid, skipped by deploy. */
+  hidden?: boolean;
   is_video: boolean;
   /** Non-null when the card is a virtual crop of another media. */
   crop?: CropInfo | null;
+  /** Non-null when the card is a virtual video alias of another media. */
+  clip?: ClipInfo | null;
   /** Aggregate watermark status, when the media carries zones or is excluded. */
   wm_status?: WatermarkStatus | null;
 }
@@ -472,6 +587,8 @@ export interface MediaFullDetail {
   favorite: boolean;
   /** Set when the focused media is itself a virtual crop. */
   crop: CropInfo | null;
+  /** Set when the focused media is itself a virtual video alias. */
+  clip: ClipInfo | null;
   file: string;
   thumb: string;
   meta: {
@@ -1312,6 +1429,8 @@ export interface ReviewFinding {
   dataset_id: number;
   caption_type: string;
   key: string;
+  /** Video clip or virtual alias — the wizard previews it with a player. */
+  is_video: boolean;
   /** Pending only: nothing left to apply (fix already subsumed). */
   stale: boolean;
   /** Pending only: the fix overlaps text another accept already changed —
@@ -1328,4 +1447,14 @@ export interface ReviewCounts {
 export interface ReviewFindingsResponse {
   findings: ReviewFinding[];
   counts: ReviewCounts;
+}
+
+/** Counters returned by the caption search-and-replace routes. */
+export interface CaptionReplaceCount {
+  /** Total literal hits across the dataset's captions. */
+  occurrences: number;
+  /** How many captions carry at least one hit. */
+  captions: number;
+  /** How many captions were scanned. */
+  media: number;
 }

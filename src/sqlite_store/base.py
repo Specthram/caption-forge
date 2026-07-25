@@ -10,6 +10,33 @@ from contextlib import closing
 
 from src import db
 from src import quality
+from src.media import VIDEO_EXTENSIONS
+
+# Media-type filter values shared by the Medias and Datasets grids (same
+# vocabulary as the dataset composer's own type filter).
+MEDIA_TYPE_ANY = "all"
+MEDIA_TYPE_IMAGE = "img"
+MEDIA_TYPE_VIDEO = "vid"
+
+# Video extensions without the leading dot, matching how ``file_extension``
+# is stored (see :func:`src.sqlite_store.get_or_create_media`).
+_VIDEO_EXTS = tuple(sorted(ext.lstrip(".") for ext in VIDEO_EXTENSIONS))
+
+
+def _media_type_sql(media_type, column: str = "m.file_extension"):
+    """Return an ``AND <column> (NOT) IN (...)`` fragment and its params.
+
+    Restricts a listing to videos or to images by their stored extension.
+    :data:`MEDIA_TYPE_ANY` (or anything unrecognized, including ``None``)
+    yields an empty fragment, so callers can pass the filter through
+    unconditionally.
+    """
+    if media_type not in {MEDIA_TYPE_IMAGE, MEDIA_TYPE_VIDEO}:
+        return "", []
+    marks = ",".join("?" * len(_VIDEO_EXTS))
+    operator = "IN" if media_type == MEDIA_TYPE_VIDEO else "NOT IN"
+    return f" AND {column} {operator} ({marks})", list(_VIDEO_EXTS)
+
 
 # Sort keys accepted by the library media listings (library_media_page and
 # friends — the Medias tab and the Datasets "add media" picker). "quality"

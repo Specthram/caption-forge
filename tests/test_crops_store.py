@@ -144,9 +144,9 @@ class TestPlaceCrop:
         assert store.media_ids_in_dataset(dataset_id) == {media_id, crop_id}
 
     def test_placing_a_plain_media_is_refused(self, crop_ref):
-        """Only crops are placed this way; media use add_media_to_dataset."""
+        """Only aliases are placed this way; media use add_media_to_dataset."""
         dataset_id, media_id = crop_ref
-        with pytest.raises(ValueError, match="is not a crop"):
+        with pytest.raises(ValueError, match="is not an alias"):
             store.place_crop(dataset_id, media_id)
 
     def test_replace_needs_the_parent_to_be_an_entry(self, crop_ref):

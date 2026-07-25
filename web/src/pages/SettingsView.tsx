@@ -118,6 +118,7 @@ export function SettingsView() {
             ["Internal media directory", "internal_media_dir"],
             ["Deploy directory", "deploy_dir"],
             ["Watermark models directory (.pt)", "watermark_models_dir"],
+            ["ffmpeg folder (empty = PATH)", "ffmpeg_dir"],
           ] as [string, string][]
         ).map(([label, key]) => (
           <Field key={key} label={label}>
@@ -567,28 +568,6 @@ export function SettingsView() {
             />
           </Field>
         </div>
-      </Card>
-
-      <Card title="Video captioning">
-        <div style={{ display: "flex", gap: 16 }}>
-          <Field label="fps">
-            <input type="number" style={input} value={num("video_fps", 2)} onChange={(e) => set("video_fps", Number(e.target.value))} />
-          </Field>
-          <Field label="seconds">
-            <input type="number" style={input} value={num("video_max_seconds", 5)} onChange={(e) => set("video_max_seconds", Number(e.target.value))} />
-          </Field>
-          <Field label="frame resolution">
-            <input type="number" style={input} value={num("video_resolution", 256)} onChange={(e) => set("video_resolution", Number(e.target.value))} />
-          </Field>
-        </div>
-        <Field label="Video prompt">
-          <textarea
-            rows={3}
-            style={{ ...input, resize: "vertical", fontFamily: font.sans }}
-            value={str("video_prompt")}
-            onChange={(e) => set("video_prompt", e.target.value)}
-          />
-        </Field>
       </Card>
 
       <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 8 }}>

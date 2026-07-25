@@ -14,14 +14,13 @@ from pathlib import Path
 from src import db
 from src import quality
 from src.blob_store import compute_sha256
-from src.media import VIDEO_EXTENSIONS
-from src.sqlite_store.base import chunked, _query_all, _query_one, _write
-
-# Video file extensions without the leading dot, matching how
-# ``file_extension`` is stored (see :func:`get_or_create_media`). Used to
-# keep videos out of the lookalike detection set (see
-# :func:`media_with_hashes`).
-_VIDEO_EXTS = tuple(sorted(ext.lstrip(".") for ext in VIDEO_EXTENSIONS))
+from src.sqlite_store.base import (
+    _VIDEO_EXTS,
+    chunked,
+    _query_all,
+    _query_one,
+    _write,
+)
 
 
 def get_or_create_media(sha256: str, file_extension: str = "") -> int:
@@ -206,11 +205,21 @@ def _crop_effective_file(media_id: int):
 
 
 def _render_crop(row, parent_path):
-    """Return the cached PNG of a crop row given its parent's file, or None."""
+    """Return an alias row's effective file given its parent's, or None.
+
+    An image crop resolves to its cached PNG, rendered on first use. A *video
+    clip* (see :mod:`src.clips`) is strictly virtual and resolves to the
+    parent video itself — the bytes holding its segment. The parent being a
+    video is the discriminator, not the ``clip_range`` column, so the answer
+    stays right for the narrow row projections the grids select.
+    """
     # pylint: disable=import-outside-toplevel  # Pillow-backed, and would
     # close an import cycle (crops resolves nothing from the repository).
     from src import crops
+    from src.media import is_video_file
 
+    if parent_path and is_video_file(parent_path):
+        return parent_path
     rect = crops.rect_from_json(_row_get(row, "crop_rect"))
     if rect is None:
         return None
@@ -246,12 +255,13 @@ def _row_get(row, key: str):
 def _display_name(row, eff, parent_name=None) -> str:
     """Return a media's display label.
 
-    A crop is named after the image it frames — its own effective file is a
-    cache entry named by a hash, which tells the user nothing.
+    An alias is named after the media it frames: a crop's own file is a cache
+    entry named by a hash, a clip's is the whole source video.
     """
     if _row_get(row, "parent_media_id"):
         source = parent_name or f"media #{row['parent_media_id']}"
-        return f"{source} · crop"
+        kind = "clip" if _row_get(row, "clip_range") else "crop"
+        return f"{source} · {kind}"
     if eff:
         return os.path.basename(eff)
     return f"media #{row['id']} (missing)"
@@ -281,7 +291,7 @@ def _media_dict(
         *missing*, not *unresolved*).
     """
     # pylint: disable=import-outside-toplevel  # See _render_crop.
-    from src import crops
+    from src import clips, crops
 
     parent_id = _row_get(row, "parent_media_id")
     if not resolved:
@@ -302,6 +312,10 @@ def _media_dict(
         "parent_media_id": parent_id,
         "crop_rect": crops.rect_from_json(_row_get(row, "crop_rect")),
         "crop_ratio": _row_get(row, "crop_ratio"),
+        # A video alias carries its segment beside the rectangle (src.clips).
+        "clip_range": clips.range_from_json(_row_get(row, "clip_range")),
+        "clip_fps": _row_get(row, "clip_fps"),
+        "clip_mute": bool(_row_get(row, "clip_mute")),
         "width": _row_get(row, "width"),
         "height": _row_get(row, "height"),
         # The quality fields are filled by _media_dicts from the separate

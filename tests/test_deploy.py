@@ -567,3 +567,125 @@ class TestRepeats:
         assert store.media_in_dataset(dataset_id)[0]["repeats"] == 4
         store.set_media_repeats(dataset_id, media_id, 0)
         assert store.get_media_repeats(dataset_id, media_id) == 1
+
+
+def _video_items(dataset_id, tmp_path):
+    """Return two video item lists (one with audio, one without).
+
+    Both are plain videos (no resize, so they are copied verbatim); the audio
+    flag is read from ``src.clips.probe``, patched per-test.
+    """
+    items = []
+    for name in ("with_audio", "silent"):
+        path = tmp_path / f"{name}.mp4"
+        path.write_bytes(name.encode())
+        media_id, _ = store.ingest_file(str(path))
+        store.add_media_to_dataset(dataset_id, media_id)
+        storage.write_caption(dataset_id, str(media_id), "txt", name)
+        items.append(
+            {
+                "key": str(media_id),
+                "path": str(path),
+                "hidden": False,
+                "ext": "txt",
+                "sha256": store.compute_sha256(str(path)),
+                "file_ext": "mp4",
+                "is_video": True,
+                "missing": False,
+                "repeats": 1,
+            }
+        )
+    return items
+
+
+class TestSplitAudioDeploy:
+    """Splitting silent videos into a ``_NOAUDIO`` sibling folder."""
+
+    @staticmethod
+    def _patch_audio(monkeypatch):
+        """Make ``probe`` report audio for every file but ``silent.mp4``."""
+        from pathlib import Path  # pylint: disable=import-outside-toplevel
+        from src import clips  # pylint: disable=import-outside-toplevel
+
+        monkeypatch.setattr(
+            clips,
+            "probe",
+            lambda path: {"has_audio": "silent" not in Path(path).name},
+        )
+
+    def test_routes_silent_video_to_noaudio_folder(
+        self, deployed, tmp_path, monkeypatch
+    ):
+        """A silent video lands in ``_NOAUDIO``; an audible one does not."""
+        dataset_id, _, _, root = deployed
+        self._patch_audio(monkeypatch)
+        store.update_dataset(dataset_id, deploy_split_audio=True)
+        items = _video_items(dataset_id, tmp_path)
+        deploy.deploy_dataset(dataset_id, items)
+
+        main = root / "my set"
+        noaudio = root / "my set_NOAUDIO"
+        audio_sha = items[0]["sha256"]
+        silent_sha = items[1]["sha256"]
+        assert (main / f"{audio_sha}.mp4").exists()
+        assert not (main / f"{silent_sha}.mp4").exists()
+        assert (noaudio / f"{silent_sha}.mp4").exists()
+        assert (noaudio / f"{silent_sha}.txt").exists()
+
+    def test_status_finds_video_in_noaudio_folder(
+        self, deployed, tmp_path, monkeypatch
+    ):
+        """A split silent video still reads as GREEN, not RED."""
+        dataset_id, _, _, _ = deployed
+        self._patch_audio(monkeypatch)
+        store.update_dataset(dataset_id, deploy_split_audio=True)
+        items = _video_items(dataset_id, tmp_path)
+        deploy.deploy_dataset(dataset_id, items)
+        silent = items[1]
+        assert (
+            deploy.image_status(
+                dataset_id,
+                silent["key"],
+                "txt",
+                False,
+                silent["sha256"],
+                "mp4",
+                1,
+                is_video=True,
+            )
+            == deploy.GREEN
+        )
+        assert deploy.dataset_status(dataset_id, items) == deploy.GREEN
+
+    def test_turning_split_off_repatriates_the_video(
+        self, deployed, tmp_path, monkeypatch
+    ):
+        """Redeploying without the split clears the ``_NOAUDIO`` folder."""
+        dataset_id, _, _, root = deployed
+        self._patch_audio(monkeypatch)
+        store.update_dataset(dataset_id, deploy_split_audio=True)
+        items = _video_items(dataset_id, tmp_path)
+        deploy.deploy_dataset(dataset_id, items)
+        noaudio = root / "my set_NOAUDIO"
+        assert noaudio.exists()
+
+        store.update_dataset(dataset_id, deploy_split_audio=False)
+        deploy.deploy_dataset(dataset_id, items)
+        main = root / "my set"
+        silent_sha = items[1]["sha256"]
+        assert (main / f"{silent_sha}.mp4").exists()
+        # The now-empty sibling is removed.
+        assert not noaudio.exists()
+
+    def test_undeploy_clears_both_folders(
+        self, deployed, tmp_path, monkeypatch
+    ):
+        """Undeploy wipes the main and the ``_NOAUDIO`` folder."""
+        dataset_id, _, _, root = deployed
+        self._patch_audio(monkeypatch)
+        store.update_dataset(dataset_id, deploy_split_audio=True)
+        items = _video_items(dataset_id, tmp_path)
+        deploy.deploy_dataset(dataset_id, items)
+        deploy.undeploy_dataset(dataset_id)
+        assert not any((root / "my set").iterdir())
+        assert not (root / "my set_NOAUDIO").exists()

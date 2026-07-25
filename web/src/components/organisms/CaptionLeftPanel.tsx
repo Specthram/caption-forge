@@ -3,11 +3,18 @@
  * Load/Unload + status), the prompt preset (filtered by the profile's
  * family) with the seed dice, Generate-all (streamed job, skips locked
  * media) and deploy. Generation params (temperature, thinking, image res,
- * max tokens, n_ctx) all live on the profile — edited in its modal.
+ * max tokens, n_ctx, video sampling) all live on the profile — edited in
+ * its modal.
+ *
+ * A preset carries two prompts, image and video; the tab pair only picks
+ * which one is edited, both are sent with every run and the backend applies
+ * each file the one its media type calls for.
  */
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  useDatasetMediaCounts,
+  useDatasets,
   useDeletePrompt,
   useDeploy,
   useGenerate,
@@ -17,8 +24,11 @@ import {
   useProfiles,
   usePrompts,
   useRememberPrompt,
+  useReplaceAll,
+  useReplacePreview,
   useSavePrompt,
   useUndeploy,
+  useUpdateDataset,
 } from "../../api/hooks";
 import type { JobSnapshot } from "../../api/types";
 import { colors, font } from "../../design/tokens";
@@ -28,6 +38,27 @@ import { useJobList, useJobsStore } from "../../store/jobsStore";
 import { api } from "../../api/client";
 import { Button, Label, Spinner } from "../atoms";
 import { ProfileSelector } from "./ProfileSelector";
+
+/**
+ * The prompt textarea's two faces. Switching only swaps which of the
+ * preset's texts is edited: at run time every file is routed to the right
+ * one by its media type, so there is nothing to flip per run. The badge
+ * counts what each prompt will be applied to in the current dataset.
+ */
+const PROMPT_TABS = [
+  {
+    key: "img",
+    icon: "▣",
+    label: "Image",
+    tip: "Applied automatically to photos",
+  },
+  {
+    key: "vid",
+    icon: "▶",
+    label: "Video",
+    tip: "Applied automatically to video clips and virtual aliases",
+  },
+] as const;
 
 const selectStyle = {
   width: "100%",
@@ -43,6 +74,9 @@ export function CaptionLeftPanel() {
   const datasetId = useUiStore((state) => state.datasetId);
   const captionType = useUiStore((state) => state.captionType);
   const setCaptionTab = useUiStore((state) => state.setCaptionTab);
+  const find = useUiStore((state) => state.captionSearch);
+  const ignoreCase = useUiStore((state) => state.captionSearchIgnoreCase);
+  const setCaptionSearch = useUiStore((state) => state.setCaptionSearch);
   const gen = useCaptionStore();
 
   const profiles = useProfiles();
@@ -56,6 +90,11 @@ export function CaptionLeftPanel() {
   const deletePrompt = useDeletePrompt();
   const rememberPrompt = useRememberPrompt();
   const jobs = useJobList();
+  const datasets = useDatasets();
+  const updateDataset = useUpdateDataset();
+  const splitAudio =
+    datasets.data?.datasets.find((d) => d.id === datasetId)
+      ?.deploy_split_audio ?? false;
 
   const data = profiles.data;
   const active = useMemo(
@@ -73,8 +112,59 @@ export function CaptionLeftPanel() {
   const modelType = active?.type || null;
 
   const prompts = usePrompts(modelType);
+  const counts = useDatasetMediaCounts(datasetId);
+  const promptTabIsVideo = gen.promptTab === "vid";
   const [selectedTitle, setSelectedTitle] = useState("");
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  const [replaceWith, setReplaceWith] = useState("");
+  const replacePreview = useReplacePreview(
+    datasetId,
+    captionType,
+    find,
+    ignoreCase,
+  );
+  const replaceAll = useReplaceAll();
+  // Editing the search clears the previous "Replaced N" result line.
+  const editSearch = (apply: () => void) => {
+    if (replaceAll.isSuccess) {
+      replaceAll.reset();
+    }
+    apply();
+  };
+  const tagsType = captionType === "tags";
+  const matches = replacePreview.data;
+  const replaceReady =
+    datasetId != null && !tagsType && find.length > 0 &&
+    (matches?.captions ?? 0) > 0;
+  const replaceHint = useMemo(() => {
+    if (tagsType) {
+      return { text: "Tags are edited from the card tag picker.", warn: true };
+    }
+    if (replaceAll.isSuccess && !replaceAll.isPending) {
+      const done = replaceAll.data;
+      return {
+        text: `Replaced ${done.occurrences} in ${done.captions} caption${
+          done.captions === 1 ? "" : "s"
+        }.`,
+        warn: false,
+      };
+    }
+    if (!find) {
+      return { text: "Whole dataset, current caption type.", warn: false };
+    }
+    if (!matches) {
+      return { text: "Counting…", warn: false };
+    }
+    if (!matches.captions) {
+      return { text: `No match in ${matches.media} captions.`, warn: false };
+    }
+    return {
+      text: `${matches.occurrences} occurrence${
+        matches.occurrences === 1 ? "" : "s"
+      } in ${matches.captions} caption${matches.captions === 1 ? "" : "s"}.`,
+      warn: true,
+    };
+  }, [tagsType, replaceAll.isSuccess, replaceAll.isPending, replaceAll.data, find, matches]);
   const reviewJob = useJobsStore((state) =>
     reviewJobId ? state.jobs[reviewJobId] : undefined,
   );
@@ -92,13 +182,16 @@ export function CaptionLeftPanel() {
   }, [reviewJob, reviewJobId, setCaptionTab]);
 
   // Selecting a profile applies the preset it last used (auto-remembered) as
-  // the panel's current prompt, falling back to the first preset.
+  // the panel's current prompts — both texts — falling back to the first.
   useEffect(() => {
     if (prompts.data) {
       const list = prompts.data.prompts;
       const preset =
         list.find((p) => p.title === active?.prompt) ?? list[0];
-      gen.set({ prompt: preset?.prompt ?? "" });
+      gen.set({
+        prompt: preset?.prompt ?? "",
+        promptVid: preset?.video_prompt ?? "",
+      });
       setSelectedTitle(preset?.title ?? "");
     }
     // Only re-sync when the presets or the active profile change.
@@ -140,6 +233,7 @@ export function CaptionLeftPanel() {
         media_ids: null,
         exclude_ids: Array.from(gen.locked).map(Number),
         prompt: gen.prompt,
+        video_prompt: gen.promptVid,
         profile_id: data.active_id,
         seed: gen.seed ? Number(gen.seed) : null,
         review_after: gen.reviewAfter,
@@ -156,6 +250,8 @@ export function CaptionLeftPanel() {
     );
   };
 
+  // One preset holds both texts, so a copy saves the image *and* the video
+  // prompt under the new name.
   const saveCopy = () => {
     if (!modelType) return;
     const title = window.prompt("Save prompt as:", `${selectedTitle} copy`);
@@ -164,6 +260,7 @@ export function CaptionLeftPanel() {
         model_type: modelType,
         title,
         prompt: gen.prompt,
+        video_prompt: gen.promptVid,
       });
       setSelectedTitle(title);
     }
@@ -237,7 +334,13 @@ export function CaptionLeftPanel() {
               (p) => p.title === event.target.value,
             );
             setSelectedTitle(event.target.value);
-            if (preset) gen.set({ prompt: preset.prompt });
+            // A preset carries both texts: selecting one loads them together.
+            if (preset) {
+              gen.set({
+                prompt: preset.prompt,
+                promptVid: preset.video_prompt,
+              });
+            }
             // Remember it as this profile's last-used preset.
             if (active) {
               rememberPrompt.mutate({ id: active.id, title: event.target.value });
@@ -251,9 +354,62 @@ export function CaptionLeftPanel() {
             </option>
           ))}
         </select>
+        <div
+          style={{
+            display: "flex",
+            marginTop: 8,
+            border: `1px solid ${colors.borderControl}`,
+            borderRadius: 6,
+            overflow: "hidden",
+          }}
+        >
+          {PROMPT_TABS.map((tab) => {
+            const on = gen.promptTab === tab.key;
+            return (
+              <div
+                key={tab.key}
+                title={tab.tip}
+                onClick={() => gen.set({ promptTab: tab.key })}
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  padding: "5px 0",
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  color: on ? colors.text : colors.textMuted,
+                  background: on ? colors.borderControl : "transparent",
+                }}
+              >
+                <span style={{ fontSize: 9 }}>{tab.icon}</span>
+                <span>{tab.label}</span>
+                <span
+                  style={{
+                    fontSize: 9,
+                    fontFamily: font.mono,
+                    color: on ? colors.accent : colors.textFaint,
+                  }}
+                >
+                  {tab.key === "img"
+                    ? (counts.data?.images ?? 0)
+                    : (counts.data?.videos ?? 0)}
+                </span>
+              </div>
+            );
+          })}
+        </div>
         <textarea
-          value={gen.prompt}
-          onChange={(event) => gen.set({ prompt: event.target.value })}
+          value={promptTabIsVideo ? gen.promptVid : gen.prompt}
+          onChange={(event) =>
+            gen.set(
+              promptTabIsVideo
+                ? { promptVid: event.target.value }
+                : { prompt: event.target.value },
+            )
+          }
           rows={5}
           style={{
             ...selectStyle,
@@ -263,8 +419,26 @@ export function CaptionLeftPanel() {
             lineHeight: 1.4,
           }}
         />
+        <div
+          style={{
+            marginTop: 6,
+            fontSize: 10,
+            color: colors.textFaint,
+            lineHeight: 1.5,
+          }}
+        >
+          Both prompts travel with the preset. Each file automatically gets
+          the right one at run time —{" "}
+          <span style={{ color: colors.textMuted }}>photos: image prompt</span>
+          ,{" "}
+          <span style={{ color: colors.textMuted }}>clips: video prompt</span>.
+        </div>
         <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-          <Button onClick={saveCopy} disabled={!modelType}>
+          <Button
+            onClick={saveCopy}
+            disabled={!modelType}
+            title="Saves both the image and the video prompt"
+          >
             Save a copy
           </Button>
           {selectedPreset && !selectedPreset.builtin && modelType && (
@@ -391,6 +565,65 @@ export function CaptionLeftPanel() {
         )}
       </Section>
 
+      <Section title="Search & replace">
+        <input
+          value={find}
+          placeholder="Find in captions"
+          onChange={(event) =>
+            editSearch(() =>
+              setCaptionSearch({ search: event.target.value }),
+            )
+          }
+          style={selectStyle}
+        />
+        <input
+          value={replaceWith}
+          placeholder="Replace with"
+          onChange={(event) =>
+            editSearch(() => setReplaceWith(event.target.value))
+          }
+          style={{ ...selectStyle, marginTop: 6 }}
+        />
+        <label style={checkboxRow}>
+          <input
+            type="checkbox"
+            checked={ignoreCase}
+            onChange={(event) =>
+              editSearch(() =>
+                setCaptionSearch({ ignoreCase: event.target.checked }),
+              )
+            }
+          />
+          Ignore case
+        </label>
+        <div
+          style={{
+            marginTop: 8,
+            fontSize: 11,
+            color: replaceHint.warn ? colors.warn : colors.textFaint,
+          }}
+        >
+          {replaceHint.text}
+        </div>
+        <Button
+          block
+          disabled={!replaceReady || replaceAll.isPending}
+          onClick={() =>
+            datasetId != null &&
+            replaceAll.mutate({
+              dataset_id: datasetId,
+              caption_type: captionType,
+              find,
+              replace: replaceWith,
+              ignore_case: ignoreCase,
+            })
+          }
+          style={{ marginTop: 8 }}
+        >
+          {replaceAll.isPending ? <Spinner size={12} /> : "Replace all"}
+        </Button>
+      </Section>
+
       <Section title="Deploy">
         <div style={{ display: "flex", gap: 8 }}>
           <Button
@@ -412,6 +645,24 @@ export function CaptionLeftPanel() {
             Undeploy
           </Button>
         </div>
+        <label
+          style={checkboxRow}
+          title="Videos with no audio track deploy to a separate <name>_NOAUDIO folder."
+        >
+          <input
+            type="checkbox"
+            checked={splitAudio}
+            disabled={datasetId == null || updateDataset.isPending}
+            onChange={(event) =>
+              datasetId != null &&
+              updateDataset.mutate({
+                id: datasetId,
+                deploy_split_audio: event.target.checked,
+              })
+            }
+          />
+          Split silent videos into _NOAUDIO folder
+        </label>
         {datasetId != null && (
           <a
             href={`/api/deploy/zip?dataset_id=${datasetId}`}

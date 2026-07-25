@@ -17,6 +17,7 @@ import {
   useSetRepeats,
 } from "../../api/hooks";
 import { colors, deployColor, font } from "../../design/tokens";
+import { highlightAll } from "../../lib/captionSnippet";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobsStore } from "../../store/jobsStore";
@@ -25,6 +26,7 @@ import { QualityBadge, RepeatsStepper, TagChip } from "../molecules";
 import { TagPicker } from "../molecules/TagPicker";
 import { CaptionGroundingCard } from "./GroundingCard";
 import { CaptionScoreCard } from "./CaptionScoreCard";
+import { ClipSection } from "./ClipSection";
 import { CropSection } from "./CropSection";
 
 export function CaptionDetailPanel() {
@@ -32,6 +34,10 @@ export function CaptionDetailPanel() {
   const captionType = useUiStore((state) => state.captionType);
   const qualityMetric = useUiStore((state) => state.qualityMetric);
   const focusKey = useUiStore((state) => state.focusKey);
+  const search = useUiStore((state) => state.captionSearch);
+  const searchIgnoreCase = useUiStore(
+    (state) => state.captionSearchIgnoreCase,
+  );
   const setFocus = useUiStore((state) => state.setFocus);
   const openZoom = useUiStore((state) => state.openZoom);
   const close = () => setFocus(null);
@@ -60,6 +66,7 @@ export function CaptionDetailPanel() {
 
   const [draft, setDraft] = useState("");
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const loadedRef = useRef<string | null>(null);
 
   const data = detail.data;
@@ -119,6 +126,11 @@ export function CaptionDetailPanel() {
 
   const dirty = draft !== data.caption;
   const isTags = captionType === "tags";
+  // While a live search is on, highlight its matches in the editor so the
+  // term is easy to spot; the runs recompute from the draft, so editing the
+  // match away drops the highlight on its own.
+  const highlightSegments =
+    !isTags && search ? highlightAll(draft, search, searchIgnoreCase) : null;
 
   const target = {
     key: data.key,
@@ -292,24 +304,79 @@ export function CaptionDetailPanel() {
                 ))}
               </select>
             )}
-            <textarea
-              ref={editorRef}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              rows={6}
-              style={{
-                width: "100%",
-                padding: 8,
-                borderRadius: 6,
-                border: `1px solid ${colors.borderControl}`,
-                background: colors.input,
-                color: colors.text,
-                fontSize: 12,
-                lineHeight: 1.45,
-                resize: "vertical",
-                fontFamily: font.sans,
-              }}
-            />
+            <div style={{ position: "relative" }}>
+              {highlightSegments && (
+                <div
+                  ref={backdropRef}
+                  aria-hidden
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    margin: 0,
+                    padding: 8,
+                    border: "1px solid transparent",
+                    borderRadius: 6,
+                    boxSizing: "border-box",
+                    fontSize: 12,
+                    lineHeight: 1.45,
+                    fontFamily: font.sans,
+                    color: colors.text,
+                    background: colors.input,
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    overflow: "hidden",
+                    pointerEvents: "none",
+                  }}
+                >
+                  {highlightSegments.map((seg, index) =>
+                    seg.hit ? (
+                      <mark
+                        key={index}
+                        style={{
+                          background: colors.warn,
+                          color: colors.onAccent,
+                          borderRadius: 2,
+                        }}
+                      >
+                        {seg.text}
+                      </mark>
+                    ) : (
+                      <span key={index}>{seg.text}</span>
+                    ),
+                  )}
+                  {/* A trailing newline is not laid out; pad so the last line
+                      of the backdrop keeps pace with the textarea's caret. */}
+                  {"\n"}
+                </div>
+              )}
+              <textarea
+                ref={editorRef}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onScroll={(event) => {
+                  if (backdropRef.current) {
+                    backdropRef.current.scrollTop =
+                      event.currentTarget.scrollTop;
+                  }
+                }}
+                rows={6}
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  padding: 8,
+                  borderRadius: 6,
+                  border: `1px solid ${colors.borderControl}`,
+                  boxSizing: "border-box",
+                  background: highlightSegments ? "transparent" : colors.input,
+                  color: highlightSegments ? "transparent" : colors.text,
+                  caretColor: colors.text,
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                  resize: "vertical",
+                  fontFamily: font.sans,
+                }}
+              />
+            </div>
             <div
               style={{
                 display: "flex",
@@ -392,6 +459,14 @@ export function CaptionDetailPanel() {
         <CropSection
           mediaKey={data.key}
           crop={data.crop}
+          isVideo={data.is_video}
+          datasetId={datasetId}
+          onFocusChange={setFocus}
+        />
+
+        <ClipSection
+          mediaKey={data.key}
+          clip={data.clip}
           isVideo={data.is_video}
           datasetId={datasetId}
           onFocusChange={setFocus}
@@ -499,6 +574,7 @@ function RegenerateButton({
         media_ids: [Number(mediaKey)],
         exclude_ids: null,
         prompt: gen.prompt,
+        video_prompt: gen.promptVid,
         profile_id: profiles.data?.active_id ?? null,
         seed: gen.seed ? Number(gen.seed) : null,
         review_after: gen.reviewAfter,
