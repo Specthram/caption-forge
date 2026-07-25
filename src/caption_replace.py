@@ -79,6 +79,41 @@ def count_matches(
     }
 
 
+def matching_media_ids(
+    dataset_ref, caption_type: str, find: str, ignore_case: bool = True
+) -> set:
+    """Return the media ids whose caption literally contains ``find``.
+
+    Powers the Caption grid's live Search & replace filter: only the media
+    kept here are paged into the gallery. An empty term matches nothing (the
+    caller treats that as "no filter"); the virtual tags type never matches.
+
+    Parameters
+    ----------
+    dataset_ref : int or str
+        The Caption tab's current-dataset reference.
+    caption_type : str
+        The caption type to search; the virtual tags type never matches.
+    find : str
+        The literal term to look for.
+    ignore_case : bool
+        Whether the search is case-insensitive (the default).
+
+    Returns
+    -------
+    set of int
+        The ids of the media whose caption matches, empty when none do.
+    """
+    if not find:
+        return set()
+    texts = _dataset_caption_texts(dataset_ref, caption_type)
+    return {
+        int(key)
+        for key, text in texts.items()
+        if _count_occurrences(text, find, ignore_case)
+    }
+
+
 def replace_all(
     dataset_ref,
     caption_type: str,

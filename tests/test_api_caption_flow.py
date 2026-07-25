@@ -65,6 +65,48 @@ def test_caption_grid(client):
     assert card["ext"] == "txt"
 
 
+def test_caption_grid_search_keeps_only_matches(client):
+    """A live search term narrows the grid to captions that contain it."""
+    test_client, scenario = client
+    hit = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "RED",
+            "search_ignore_case": True,
+        },
+    ).json()
+    assert hit["total"] == 1
+    assert hit["items"][0]["key"] == scenario["key"]
+
+    miss = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "triangle",
+        },
+    ).json()
+    assert miss["total"] == 0
+    assert miss["items"] == []
+
+
+def test_caption_grid_search_respects_case(client):
+    """A case-sensitive search misses a differently-cased term."""
+    test_client, scenario = client
+    body = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "search": "RED",
+            "search_ignore_case": False,
+        },
+    ).json()
+    assert body["total"] == 0
+
+
 def test_media_detail(client):
     """The detail route returns text, tags meta and a sha256."""
     test_client, scenario = client

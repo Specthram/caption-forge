@@ -2,6 +2,7 @@
 
 import type { CaptionCard } from "../../api/types";
 import { colors, deployColor, font } from "../../design/tokens";
+import { captionSnippet } from "../../lib/captionSnippet";
 import { Dot } from "../atoms";
 import { QualityBadge, ReviewBadge } from "./index";
 
@@ -10,6 +11,8 @@ export function MediaCard({
   selected,
   focused,
   locked,
+  search,
+  searchIgnoreCase,
   onSelect,
   onFocus,
 }: {
@@ -17,9 +20,16 @@ export function MediaCard({
   selected: boolean;
   focused: boolean;
   locked?: boolean;
+  /** Active Search & replace term — when set, the caption shows a highlighted
+   *  excerpt centred on the match instead of the plain preview. */
+  search?: string;
+  searchIgnoreCase?: boolean;
   onSelect: () => void;
   onFocus: () => void;
 }) {
+  const snippet = search
+    ? captionSnippet(card.caption, search, searchIgnoreCase ?? true)
+    : null;
   const ring = selected
     ? colors.accent
     : focused
@@ -105,21 +115,57 @@ export function MediaCard({
         )}
       </div>
       <div style={{ padding: "6px 8px" }}>
-        <div
-          style={{
-            fontSize: 11,
-            lineHeight: 1.35,
-            color: card.caption ? colors.textSecondary : colors.textFaint,
-            fontStyle: card.caption ? "normal" : "italic",
-            display: "-webkit-box",
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: "vertical",
-            overflow: "hidden",
-            minHeight: 30,
-          }}
-        >
-          {card.caption || "No caption yet"}
-        </div>
+        {snippet ? (
+          <div
+            style={{
+              fontSize: 11,
+              lineHeight: 1.35,
+              color: colors.textSecondary,
+              display: "-webkit-box",
+              WebkitLineClamp: 5,
+              WebkitBoxOrient: "vertical",
+              overflow: "hidden",
+              minHeight: 30,
+              wordBreak: "break-word",
+            }}
+          >
+            {snippet.leadEllipsis && "… "}
+            {snippet.segments.map((seg, index) =>
+              seg.hit ? (
+                <mark
+                  key={index}
+                  style={{
+                    background: colors.warn,
+                    color: colors.onAccent,
+                    borderRadius: 2,
+                    padding: "0 1px",
+                  }}
+                >
+                  {seg.text}
+                </mark>
+              ) : (
+                <span key={index}>{seg.text}</span>
+              ),
+            )}
+            {snippet.trailEllipsis && " …"}
+          </div>
+        ) : (
+          <div
+            style={{
+              fontSize: 11,
+              lineHeight: 1.35,
+              color: card.caption ? colors.textSecondary : colors.textFaint,
+              fontStyle: card.caption ? "normal" : "italic",
+              display: "-webkit-box",
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: "vertical",
+              overflow: "hidden",
+              minHeight: 30,
+            }}
+          >
+            {card.caption || "No caption yet"}
+          </div>
+        )}
         <div
           style={{
             display: "flex",

@@ -185,6 +185,10 @@ interface UiState {
   captionType: string;
   reviewFilter: string;
   qualityMetric: string;
+  /** Search & replace "find" term — live-filters the caption grid. */
+  captionSearch: string;
+  /** Whether that live search is case-insensitive (mirrors the S&R toggle). */
+  captionSearchIgnoreCase: boolean;
   page: number;
   focusKey: string | null;
   /** Caption workspace sub-tab: the gallery or the rule-based Review queue. */
@@ -227,6 +231,10 @@ interface UiState {
   setPendingReviewJob: (jobId: string | null) => void;
   setReviewFilter: (filter: string) => void;
   setQualityMetric: (metric: string) => void;
+  setCaptionSearch: (partial: {
+    search?: string;
+    ignoreCase?: boolean;
+  }) => void;
   setPage: (page: number) => void;
   setFocus: (key: string | null) => void;
   setMediaFocus: (key: string | null) => void;
@@ -361,6 +369,8 @@ export const useUiStore = create<UiState>()(
       captionType: "txt",
       reviewFilter: "all",
       qualityMetric: "average",
+      captionSearch: "",
+      captionSearchIgnoreCase: true,
       page: 1,
       focusKey: null,
       mediaFocusKey: null,
@@ -414,6 +424,14 @@ export const useUiStore = create<UiState>()(
       setPendingReviewJob: (pendingReviewJob) => set({ pendingReviewJob }),
       setReviewFilter: (reviewFilter) => set({ reviewFilter, page: 1 }),
       setQualityMetric: (qualityMetric) => set({ qualityMetric }),
+      // A changed search narrows the grid, so reset to its first page.
+      setCaptionSearch: (partial) =>
+        set((state) => ({
+          captionSearch: partial.search ?? state.captionSearch,
+          captionSearchIgnoreCase:
+            partial.ignoreCase ?? state.captionSearchIgnoreCase,
+          page: 1,
+        })),
       setPage: (page) => set({ page }),
       setFocus: (focusKey) => set({ focusKey }),
       setMediaFocus: (mediaFocusKey) => set({ mediaFocusKey }),

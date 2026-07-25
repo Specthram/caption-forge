@@ -95,6 +95,9 @@ export interface GridParams {
   offset: number;
   limit: number;
   quality_metric: string;
+  /** Live Search & replace term: keeps only captions that literally match. */
+  search: string;
+  search_ignore_case: boolean;
 }
 
 // -- Queries ----------------------------------------------------------------

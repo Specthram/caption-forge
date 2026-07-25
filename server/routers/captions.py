@@ -114,11 +114,22 @@ def grid(
     offset: int = 0,
     limit: int = 40,
     quality_metric: str | None = None,
+    search: str = "",
+    search_ignore_case: bool = True,
 ) -> dict:
     """Return one paged screen of a dataset's media as caption cards."""
     media_filter = storage.flagged_media_ids(
         dataset_id, caption_type, review_filter
     )
+    if search and caption_type != storage.TAGS_TYPE:
+        matches = caption_replace.matching_media_ids(
+            dataset_id, caption_type, search, search_ignore_case
+        )
+        # Intersect with the review filter when one is active; otherwise the
+        # search term alone restricts the page.
+        media_filter = (
+            matches if media_filter is None else set(media_filter) & matches
+        )
     total = storage.count_media(dataset_id, media_id_filter=media_filter)
     page = storage.list_media_page(
         dataset_id,

@@ -74,6 +74,9 @@ export function CaptionLeftPanel() {
   const datasetId = useUiStore((state) => state.datasetId);
   const captionType = useUiStore((state) => state.captionType);
   const setCaptionTab = useUiStore((state) => state.setCaptionTab);
+  const find = useUiStore((state) => state.captionSearch);
+  const ignoreCase = useUiStore((state) => state.captionSearchIgnoreCase);
+  const setCaptionSearch = useUiStore((state) => state.setCaptionSearch);
   const gen = useCaptionStore();
 
   const profiles = useProfiles();
@@ -113,9 +116,7 @@ export function CaptionLeftPanel() {
   const promptTabIsVideo = gen.promptTab === "vid";
   const [selectedTitle, setSelectedTitle] = useState("");
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
-  const [find, setFind] = useState("");
   const [replaceWith, setReplaceWith] = useState("");
-  const [ignoreCase, setIgnoreCase] = useState(true);
   const replacePreview = useReplacePreview(
     datasetId,
     captionType,
@@ -568,7 +569,11 @@ export function CaptionLeftPanel() {
         <input
           value={find}
           placeholder="Find in captions"
-          onChange={(event) => editSearch(() => setFind(event.target.value))}
+          onChange={(event) =>
+            editSearch(() =>
+              setCaptionSearch({ search: event.target.value }),
+            )
+          }
           style={selectStyle}
         />
         <input
@@ -584,7 +589,9 @@ export function CaptionLeftPanel() {
             type="checkbox"
             checked={ignoreCase}
             onChange={(event) =>
-              editSearch(() => setIgnoreCase(event.target.checked))
+              editSearch(() =>
+                setCaptionSearch({ ignoreCase: event.target.checked }),
+              )
             }
           />
           Ignore case

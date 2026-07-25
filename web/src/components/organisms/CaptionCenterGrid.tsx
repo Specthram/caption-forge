@@ -37,6 +37,10 @@ export function CaptionCenterGrid() {
   const captionType = useUiStore((state) => state.captionType);
   const reviewFilter = useUiStore((state) => state.reviewFilter);
   const qualityMetric = useUiStore((state) => state.qualityMetric);
+  const search = useUiStore((state) => state.captionSearch);
+  const searchIgnoreCase = useUiStore(
+    (state) => state.captionSearchIgnoreCase,
+  );
   const page = useUiStore((state) => state.page);
   const focusKey = useUiStore((state) => state.focusKey);
   const setDataset = useUiStore((state) => state.setDataset);
@@ -74,6 +78,8 @@ export function CaptionCenterGrid() {
       offset: (page - 1) * PAGE_SIZE,
       limit: PAGE_SIZE,
       quality_metric: qualityMetric,
+      search,
+      search_ignore_case: searchIgnoreCase,
     },
     datasetId != null,
   );
@@ -231,6 +237,8 @@ export function CaptionCenterGrid() {
                 selected={selected.has(card.key)}
                 focused={focusKey === card.key}
                 locked={locked.has(card.key)}
+                search={search}
+                searchIgnoreCase={searchIgnoreCase}
                 onSelect={() => toggle(card.key)}
                 onFocus={() => setFocus(card.key)}
               />
