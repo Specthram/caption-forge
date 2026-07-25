@@ -103,3 +103,10 @@ If you don't have one juste use the default and download inside default models f
 Authors's notes :
 
 If you are interested in some new features, let me know in issues.
+
+<img width="1740" height="846" alt="1" src="https://github.com/user-attachments/assets/4b9b456f-cc03-47ea-996e-9d904f51a936" />
+<img width="1745" height="846" alt="2" src="https://github.com/user-attachments/assets/baaf845d-2dd3-4ed7-a819-b454bbd5b4b7" />
+<img width="1742" height="910" alt="3" src="https://github.com/user-attachments/assets/1bb24b71-7902-4d4c-aea9-370eaa7b6638" />
+<img width="1113" height="767" alt="4" src="https://github.com/user-attachments/assets/33eb16db-6237-4ce3-86b4-40dd365aebc5" />
+<img width="1741" height="1246" alt="5" src="https://github.com/user-attachments/assets/211ea8cf-f925-4cec-ae6d-3ab22b39a5f5" />
+
