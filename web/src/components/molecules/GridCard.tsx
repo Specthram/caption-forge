@@ -2,7 +2,7 @@
 
 import type { MediaGridCard } from "../../api/types";
 import { colors, font } from "../../design/tokens";
-import { QualityBadge } from "./index";
+import { DurationBadge, QualityBadge } from "./index";
 
 export function GridCard({
   card,
@@ -170,44 +170,61 @@ export function GridCard({
           {card.width}×{card.height}
         </span>
       )}
-      {card.clip && (
-        <span
-          title="Virtual video alias — ffmpeg renders it at deploy"
-          style={{
-            position: "absolute",
-            bottom: 5,
-            left: 5,
-            fontSize: 8.5,
-            fontWeight: 600,
-            fontFamily: font.mono,
-            color: colors.onClip,
-            background: "rgba(111,168,220,0.92)",
-            padding: "1px 4px",
-            borderRadius: 4,
-          }}
-        >
-          ✂ {card.clip.duration.toFixed(1)}s · {card.clip.frames}f
-        </span>
-      )}
-      {card.crop && (
-        <span
-          title="Virtual crop — no file until deploy"
-          style={{
-            position: "absolute",
-            bottom: 5,
-            left: 5,
-            fontSize: 8.5,
-            fontWeight: 600,
-            fontFamily: font.mono,
-            color: colors.onAccent,
-            background: "rgba(232,147,90,0.92)",
-            padding: "1px 4px",
-            borderRadius: 4,
-          }}
-        >
-          ⌗ {card.crop.width}×{card.crop.height}
-        </span>
-      )}
+      {/* One bottom-left column so the alias and duration badges stack
+          instead of covering each other on a cropped video segment. */}
+      <div
+        style={{
+          position: "absolute",
+          bottom: 5,
+          left: 5,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "flex-start",
+          gap: 3,
+        }}
+      >
+        {card.crop && (
+          <span
+            title="Virtual crop — no file until deploy"
+            style={{
+              fontSize: 8.5,
+              fontWeight: 600,
+              fontFamily: font.mono,
+              color: colors.onAccent,
+              background: "rgba(232,147,90,0.92)",
+              padding: "1px 4px",
+              borderRadius: 4,
+            }}
+          >
+            ⌗ {card.crop.width}×{card.crop.height}
+          </span>
+        )}
+        {card.clip && (
+          <span
+            title="Virtual video alias — ffmpeg renders it at deploy"
+            style={{
+              fontSize: 8.5,
+              fontWeight: 600,
+              fontFamily: font.mono,
+              color: colors.onClip,
+              background: "rgba(111,168,220,0.92)",
+              padding: "1px 4px",
+              borderRadius: 4,
+            }}
+          >
+            ✂ {card.clip.duration.toFixed(1)}s · {card.clip.frames}f
+          </span>
+        )}
+        {/* An alias already states its own length; the source video's would
+            read as the segment's. */}
+        {card.is_video && !card.clip && (
+          <DurationBadge
+            seconds={card.duration}
+            sourceFps={card.source_fps}
+            dense
+          />
+        )}
+      </div>
       {alias && (
         <button
           type="button"

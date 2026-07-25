@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import type { GpuInfo } from "../../api/types";
 import { Badge, Dot } from "../atoms";
+import { durationTooltip, formatDuration } from "../../lib/duration";
 import {
   categoryColor,
   colors,
@@ -17,6 +18,49 @@ export function QualityBadge({ score }: { score: number | null }) {
     <Badge color={colors.onAccent} background={qualityColor(score)}>
       {Math.round(score)}
     </Badge>
+  );
+}
+
+/**
+ * The `▶ m:ss` badge every video thumbnail carries, in the three grids.
+ *
+ * Renders nothing without a duration (an image, or a video the Index chain
+ * never probed), so a caller can hand it a card's raw fields. `dense` is the
+ * tighter type the Media and Datasets grids use — the Caption grid's cards
+ * are larger and take the default size.
+ *
+ * A video *alias* must never show it: its ✂ badge already carries the
+ * segment's own length, and the source's would read as the clip's. That is
+ * the caller's call — the badge itself knows nothing about aliases.
+ */
+export function DurationBadge({
+  seconds,
+  sourceFps = null,
+  dense = false,
+}: {
+  seconds: number | null;
+  sourceFps?: number | null;
+  dense?: boolean;
+}) {
+  if (seconds == null || seconds <= 0) return null;
+  return (
+    <span
+      title={durationTooltip(seconds, sourceFps)}
+      style={{
+        fontSize: dense ? 9 : 9.5,
+        fontWeight: 600,
+        letterSpacing: dense ? undefined : "0.02em",
+        fontFamily: font.mono,
+        color: colors.duration,
+        background: colors.durationBg,
+        border: `1px solid ${colors.durationBorder}`,
+        borderRadius: 4,
+        padding: dense ? "1px 5px" : "2px 6px",
+        whiteSpace: "nowrap",
+      }}
+    >
+      ▶ {formatDuration(seconds)}
+    </span>
   );
 }
 

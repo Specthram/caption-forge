@@ -21,6 +21,20 @@ from src.media import is_video_file
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 
+# Sort keys the dataset grid accepts. "default" is the grid's own file-name
+# order (each alias right after the media it frames) and maps to None; the
+# duration sorts rank a video alias on its *segment* length, not on the
+# mother video's (see src.sqlite_store.datasets._dataset_media_order).
+GRID_SORTS = {
+    "default": None,
+    "quality_desc": store.SORT_QUALITY_DESC,
+    "quality_asc": store.SORT_QUALITY_ASC,
+    "dimension_desc": store.SORT_DIMENSION_DESC,
+    "dimension_asc": store.SORT_DIMENSION_ASC,
+    "duration_desc": store.SORT_DURATION_DESC,
+    "duration_asc": store.SORT_DURATION_ASC,
+}
+
 
 def _media_card(item: dict) -> dict:
     """Turn a repository media dict into a compact grid card."""
@@ -38,6 +52,11 @@ def _media_card(item: dict) -> dict:
         # candidates), which belong to no dataset yet.
         "hidden": bool(item.get("hidden")),
         "is_video": is_video_file(f"x.{item['file_extension']}"),
+        # Source video timing: the ▶ duration badge and its tooltip. A video
+        # alias never shows it — its ✂ badge already carries the segment's
+        # own length, and the mother video's would read as the clip's.
+        "duration": item.get("duration_sec"),
+        "source_fps": item.get("source_fps"),
         "crop": crops.crop_card(item),
         "clip": clips.clip_card(item),
     }
@@ -98,6 +117,7 @@ def dataset_media(
     limit: int = 60,
     quality_metric: str | None = None,
     media_type: str = store.MEDIA_TYPE_ANY,
+    sort: str = "default",
 ) -> dict:
     """Return one page of a dataset's media as cards."""
     total = store.count_media_in_dataset(dataset_id, media_type=media_type)
@@ -107,6 +127,7 @@ def dataset_media(
         limit,
         quality_metric_selected=quality_metric,
         media_type=media_type,
+        sort=GRID_SORTS.get(sort),
     )
     return {"total": total, "items": [_media_card(item) for item in page]}
 

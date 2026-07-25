@@ -98,6 +98,12 @@ export interface GridParams {
   /** Live Search & replace term: keeps only captions that literally match. */
   search: string;
   search_ignore_case: boolean;
+  /**
+   * Grid ordering, ranked in SQL because the grid pages in the database:
+   * `default` (file name, each alias after the media it frames), a quality,
+   * dimension or duration key. See `GRID_SORTS` in `server/routers/datasets`.
+   */
+  sort: string;
 }
 
 // -- Queries ----------------------------------------------------------------
@@ -1267,6 +1273,7 @@ export function useDatasetMedia(
   limit: number,
   qualityMetric: string,
   mediaType: string = "all",
+  sort: string = "default",
 ) {
   return useQuery({
     queryKey: [
@@ -1276,6 +1283,7 @@ export function useDatasetMedia(
       limit,
       qualityMetric,
       mediaType,
+      sort,
     ],
     queryFn: () =>
       api.get<MediaGridPage>(`/datasets/${datasetId}/media`, {
@@ -1283,6 +1291,7 @@ export function useDatasetMedia(
         limit,
         quality_metric: qualityMetric,
         media_type: mediaType,
+        sort,
       }),
     enabled: datasetId != null,
     placeholderData: (prev) => prev,

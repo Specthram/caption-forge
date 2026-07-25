@@ -37,6 +37,8 @@ from src.sqlite_store.base import (
     SORT_QUALITY_ASC,
     SORT_DIMENSION_DESC,
     SORT_DIMENSION_ASC,
+    SORT_DURATION_DESC,
+    SORT_DURATION_ASC,
 )
 
 from src.sqlite_store.datasets import (
@@ -310,6 +312,7 @@ from src.sqlite_store.clips import (
     get_video_config,
     set_dataset_video_config,
     set_video_config,
+    set_video_timing,
 )
 
 from src.sqlite_store.watermark import (
@@ -602,6 +605,7 @@ __all__ = [
     "set_rule_enabled",
     "set_dataset_video_config",
     "set_video_config",
+    "set_video_timing",
     "source_of",
     "set_zone_patch",
     "set_zone_prompt",
@@ -613,6 +617,8 @@ __all__ = [
     "SORT_DATE_DESC",
     "SORT_DIMENSION_ASC",
     "SORT_DIMENSION_DESC",
+    "SORT_DURATION_ASC",
+    "SORT_DURATION_DESC",
     "SORT_QUALITY_ASC",
     "SORT_QUALITY_DESC",
     "STATUS_ACCEPTED",

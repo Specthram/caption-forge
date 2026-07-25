@@ -166,6 +166,65 @@ class TestMediaSort:
         assert ids == [high, low]
 
 
+class TestDurationSort:
+    """The duration sorts: videos first, longest/shortest, images last."""
+
+    @staticmethod
+    def _timed(tmp_path, name, data, seconds):
+        """Ingest a file and give it a probed duration (None = an image)."""
+        media_id = _media(tmp_path, name, data)
+        store.set_media_index(media_id, 1920, 1080)
+        store.set_video_timing(media_id, seconds, 30.0)
+        return media_id
+
+    def test_desc_ranks_longest_first_and_images_last(
+        self, store_db, tmp_path
+    ):
+        """A duration sort is a videos-first ordering, longest to shortest."""
+        short = self._timed(tmp_path, "a.mp4", b"a", 12.0)
+        long = self._timed(tmp_path, "b.mp4", b"b", 90.0)
+        image = self._timed(tmp_path, "c.png", b"c", None)
+        ids = [
+            row["id"]
+            for row in store.list_library_media(store.SORT_DURATION_DESC)
+        ]
+        assert ids == [long, short, image]
+
+    def test_asc_ranks_shortest_first_but_images_stay_last(
+        self, store_db, tmp_path
+    ):
+        """Reversing the direction never lifts an image above the videos."""
+        short = self._timed(tmp_path, "a.mp4", b"a", 12.0)
+        long = self._timed(tmp_path, "b.mp4", b"b", 90.0)
+        image = self._timed(tmp_path, "c.png", b"c", None)
+        ids = [
+            row["id"]
+            for row in store.list_library_media(store.SORT_DURATION_ASC)
+        ]
+        assert ids == [short, long, image]
+
+    def test_an_unindexed_video_sorts_with_the_images(
+        self, store_db, tmp_path
+    ):
+        """No probed duration means unknown, which always ranks last."""
+        timed = self._timed(tmp_path, "a.mp4", b"a", 12.0)
+        never_indexed = _media(tmp_path, "b.mp4", b"b")
+        ids = [
+            row["id"]
+            for row in store.list_library_media(store.SORT_DURATION_DESC)
+        ]
+        assert ids == [timed, never_indexed]
+
+    def test_the_probed_timing_reaches_the_media_dict(
+        self, store_db, tmp_path
+    ):
+        """The badge reads duration and source fps off the listing itself."""
+        self._timed(tmp_path, "a.mp4", b"a", 12.5)
+        row = store.list_library_media()[0]
+        assert row["duration_sec"] == 12.5
+        assert row["source_fps"] == 30.0
+
+
 class TestTagsForMediaBulk:
     """The bulk tag reader chunks its ids under SQLite's variable limit."""
 

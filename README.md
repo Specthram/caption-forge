@@ -44,7 +44,12 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
 - **Media & dataset browsing** — filter either grid by type (all / images /
   videos), link a media to any dataset straight from its detail panel with a
   quick-filter list, and toggle a media's 👁 to exclude it from deploy (greyed
-  in the grid, kept in the dataset).
+  in the grid, kept in the dataset). Every video thumbnail carries a
+  `▶ duration` badge, and all three grids (Caption, Datasets → Media, Media)
+  sort by length — longest or shortest first, images always last. A video
+  alias ranks by its own segment, not by the take it was cut from. Durations
+  are read by the Libraries **Index** action, so a never-indexed video shows
+  no badge and sorts last.
 - **Non-destructive editing** — virtual crops, **video aliases** and AI
   watermark removal (OWLv2 / YOLO detect, FLUX.2 Klein for erase); the original
   files are never touched except if you want to override them explicitly.

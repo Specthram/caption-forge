@@ -112,6 +112,10 @@ def _media_item(row) -> dict:
         "name": row["name"],
         "width": row["width"],
         "height": row["height"],
+        # Source video timing (src.sqlite_store.media.set_media_index): the
+        # duration badge and its tooltip. None on an image.
+        "duration_sec": row["duration_sec"],
+        "source_fps": row["source_fps"],
         # Virtual alias (see src.crops and src.clips); None on an ordinary
         # media. A parent plus a clip_range marks a video segment rather than
         # an image rectangle.
@@ -168,12 +172,13 @@ def count_media(dataset_ref, media_id_filter=None) -> int:
     )
 
 
-def list_media_page(
+def list_media_page(  # pylint: disable=too-many-arguments
     dataset_ref,
     offset: int,
     limit: int,
     quality_metric_selected=None,
     media_id_filter=None,
+    sort=None,
 ) -> list[dict]:
     """Return one page of a dataset's media as gallery dicts.
 
@@ -182,7 +187,9 @@ def list_media_page(
     :func:`src.sqlite_store.media_in_dataset_page`).
     ``quality_metric_selected`` selects the metric each card's badge shows.
     ``media_id_filter`` optionally restricts the page to a subset of media
-    (the review filter); an empty collection yields no rows.
+    (the review filter); an empty collection yields no rows. ``sort`` is one
+    of the repository's ``SORT_*`` constants, or None for the gallery's
+    file-name order.
     """
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
@@ -195,6 +202,7 @@ def list_media_page(
             limit,
             quality_metric_selected=quality_metric_selected,
             media_id_filter=media_id_filter,
+            sort=sort,
         )
     ]
 

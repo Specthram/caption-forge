@@ -280,6 +280,10 @@ export interface CaptionCard {
   key: string;
   name: string;
   is_video: boolean;
+  /** The source video's length in seconds — see `MediaGridCard.duration`. */
+  duration: number | null;
+  /** The video's native frame rate, shown in the duration tooltip. */
+  source_fps: number | null;
   missing: boolean;
   hidden: boolean;
   repeats: number;
@@ -457,6 +461,14 @@ export interface MediaGridCard {
   /** Hidden inside the dataset: greyed in the grid, skipped by deploy. */
   hidden?: boolean;
   is_video: boolean;
+  /**
+   * A source video's length in seconds, probed by the Index chain. Null on an
+   * image and on a video never indexed — the ▶ badge then stays off and the
+   * card sorts last in both duration directions.
+   */
+  duration: number | null;
+  /** The video's native frame rate, shown in the duration tooltip. */
+  source_fps: number | null;
   /** Non-null when the card is a virtual crop of another media. */
   crop?: CropInfo | null;
   /** Non-null when the card is a virtual video alias of another media. */

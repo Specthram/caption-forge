@@ -318,17 +318,18 @@ def _media_dict(
         "clip_mute": bool(_row_get(row, "clip_mute")),
         "width": _row_get(row, "width"),
         "height": _row_get(row, "height"),
-        # The quality fields are filled by _media_dicts from the separate
-        # media_quality table (the per-media scores no longer live on the
-        # media row). ``quality_scores`` is the full {metric_id: score} map;
-        # ``quality_score``/``quality_metric`` are the score and bands to
-        # display for the selected metric (or the normalized average).
+        # Source video timing (set_video_timing); None on an image.
+        "duration_sec": _row_get(row, "duration_sec"),
+        "source_fps": _row_get(row, "source_fps"),
+        # Filled by _media_dicts from the separate media_quality table (a
+        # score no longer lives on the media row). ``quality_scores`` is the
+        # full {metric_id: score} map; ``quality_score``/``quality_metric``
+        # are what to display for the selected metric (or its average).
         "quality_scores": {},
         "quality_score": None,
         "quality_metric": None,
         "indexed_at": _row_get(row, "indexed_at"),
-        # The model-free statistics of src.image_stats, or None when the
-        # media was never analyzed (see set_media_stats).
+        # The model-free src.image_stats triplet, None when never analyzed.
         "stats": _stats_of(row),
     }
 

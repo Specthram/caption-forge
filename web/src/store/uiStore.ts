@@ -132,6 +132,12 @@ interface DatasetsViewState {
   focusKey: string | null;
   /** "all" | "img" | "vid" — the grid's media-type filter. */
   mediaType: string;
+  /**
+   * The grid's ordering key, ranked server-side (the grid pages in the
+   * database): `default` is file-name order, each alias right after the media
+   * it frames. Independent of the Caption grid's own sort.
+   */
+  sort: string;
 }
 
 /** The Media workspace's filters, sort and page. */
@@ -189,6 +195,8 @@ interface UiState {
   captionSearch: string;
   /** Whether that live search is case-insensitive (mirrors the S&R toggle). */
   captionSearchIgnoreCase: boolean;
+  /** The Caption gallery's ordering key — see `DatasetsViewState.sort`. */
+  captionSort: string;
   page: number;
   focusKey: string | null;
   /** Caption workspace sub-tab: the gallery or the rule-based Review queue. */
@@ -231,6 +239,7 @@ interface UiState {
   setPendingReviewJob: (jobId: string | null) => void;
   setReviewFilter: (filter: string) => void;
   setQualityMetric: (metric: string) => void;
+  setCaptionSort: (sort: string) => void;
   setCaptionSearch: (partial: {
     search?: string;
     ignoreCase?: boolean;
@@ -341,6 +350,7 @@ const DEFAULT_DATASETS_VIEW: DatasetsViewState = {
   page: 1,
   focusKey: null,
   mediaType: "all",
+  sort: "default",
 };
 
 const DEFAULT_MEDIA_VIEW: MediaViewState = {
@@ -371,6 +381,7 @@ export const useUiStore = create<UiState>()(
       qualityMetric: "average",
       captionSearch: "",
       captionSearchIgnoreCase: true,
+      captionSort: "default",
       page: 1,
       focusKey: null,
       mediaFocusKey: null,
@@ -424,6 +435,8 @@ export const useUiStore = create<UiState>()(
       setPendingReviewJob: (pendingReviewJob) => set({ pendingReviewJob }),
       setReviewFilter: (reviewFilter) => set({ reviewFilter, page: 1 }),
       setQualityMetric: (qualityMetric) => set({ qualityMetric }),
+      // A re-ordered grid makes the current page meaningless: back to page 1.
+      setCaptionSort: (captionSort) => set({ captionSort, page: 1 }),
       // A changed search narrows the grid, so reset to its first page.
       setCaptionSearch: (partial) =>
         set((state) => ({
@@ -535,16 +548,17 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "cf-ui",
-      version: 2,
-      // A persisted view slice replaces its default wholesale, so a v1 store
-      // (written before the grids' media-type filter existed) would restore
-      // an undefined `mediaType`. Fill the new keys in without dropping the
-      // filters the user already had.
+      version: 3,
+      // A persisted view slice replaces its default wholesale, so an older
+      // store (written before the grids' media-type filter, or before their
+      // sort key) would restore an undefined `mediaType`/`sort`. Fill the new
+      // keys in without dropping the filters the user already had.
       migrate: (persisted, version) => {
-        if (version >= 2) return persisted as UiState;
+        if (version >= 3) return persisted as UiState;
         const state = persisted as Partial<UiState>;
         return {
           ...state,
+          captionSort: state.captionSort ?? "default",
           datasetsView: { ...DEFAULT_DATASETS_VIEW, ...state.datasetsView },
           mediaView: { ...DEFAULT_MEDIA_VIEW, ...state.mediaView },
         } as UiState;
@@ -557,6 +571,7 @@ export const useUiStore = create<UiState>()(
         captionType: state.captionType,
         reviewFilter: state.reviewFilter,
         qualityMetric: state.qualityMetric,
+        captionSort: state.captionSort,
         page: state.page,
         focusKey: state.focusKey,
         mediaFocusKey: state.mediaFocusKey,

@@ -10,9 +10,12 @@ from contextlib import closing
 
 from src import db
 from src.sqlite_store.base import (
+    SORT_DURATION_ASC,
+    SORT_DURATION_DESC,
     _media_type_sql,
     _query_all,
     _query_one,
+    _sort_order_by,
     _write,
 )
 from src.sqlite_store.media import _VIDEO_EXTS, _media_dicts
@@ -234,7 +237,7 @@ def get_media_repeats(dataset_id: int, media_id: int) -> int:
     return max(1, row["repeats"]) if row is not None else 1
 
 
-_DATASET_MEDIA_WHERE = (
+_DATASET_MEDIA_HEAD = (
     "SELECT m.id AS id, m.sha256 AS sha256, "
     "m.file_extension AS file_extension, m.width AS width, "
     "m.height AS height, m.parent_media_id AS parent_media_id, "
@@ -243,10 +246,13 @@ _DATASET_MEDIA_WHERE = (
     # duration and frame count, and the display name says "clip", not "crop".
     "m.clip_range AS clip_range, m.clip_fps AS clip_fps, "
     "m.clip_mute AS clip_mute, "
+    # Source video timing: the duration badge and the duration sort.
+    "m.duration_sec AS duration_sec, m.source_fps AS source_fps, "
     "dm.hidden AS dm_hidden, dm.repeats AS dm_repeats "
-    "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
-    "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+    "FROM dataset_media dm JOIN media m ON m.id = dm.media_id"
 )
+_DATASET_MEDIA_TAIL = " WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+_DATASET_MEDIA_WHERE = _DATASET_MEDIA_HEAD + _DATASET_MEDIA_TAIL
 # A crop (see src.crops) owns no media_file row, so it sorts under its
 # *parent's* file name and lands right after the image it frames instead of
 # ahead of the whole grid.
@@ -256,6 +262,45 @@ _DATASET_MEDIA_ORDER = (
     "m.parent_media_id IS NOT NULL, m.id"
 )
 _DATASET_MEDIA_SELECT = _DATASET_MEDIA_WHERE + _DATASET_MEDIA_ORDER
+
+# What a dataset *entry* lasts, which is not always what its media lasts: a
+# video alias (see src.clips) is a segment of its source, so it ranks on the
+# segment's own length, while a full video ranks on the probed container
+# duration. NULL (an image, an image crop, an unindexed video) ranks last.
+_ENTRY_DURATION_SQL = (
+    "COALESCE("
+    "json_extract(m.clip_range, '$.end') "
+    "- json_extract(m.clip_range, '$.start'), "
+    "m.duration_sec)"
+)
+_ENTRY_DURATION_ORDER = {
+    SORT_DURATION_DESC: (
+        f" ORDER BY ({_ENTRY_DURATION_SQL} IS NULL), "
+        f"{_ENTRY_DURATION_SQL} DESC, m.id DESC"
+    ),
+    SORT_DURATION_ASC: (
+        f" ORDER BY ({_ENTRY_DURATION_SQL} IS NULL), "
+        f"{_ENTRY_DURATION_SQL} ASC, m.id DESC"
+    ),
+}
+
+
+def _dataset_media_order(sort, quality_metric_selected=None):
+    """Return ``(join_sql, order_sql, params)`` for a dataset grid sort.
+
+    ``sort`` is ``None`` (or an unknown key) for the grid's own default —
+    file-name order, each alias right after the media it frames (see
+    :data:`_DATASET_MEDIA_ORDER`). The duration sorts rank on the *entry*
+    duration (:data:`_ENTRY_DURATION_SQL`); every other ``SORT_*`` constant
+    reuses the shared clauses of :func:`src.sqlite_store.base._sort_order_by`,
+    whose quality variant carries a join and one bind parameter.
+    """
+    if sort is None:
+        return "", _DATASET_MEDIA_ORDER, []
+    if sort in _ENTRY_DURATION_ORDER:
+        return "", _ENTRY_DURATION_ORDER[sort], []
+    join, order, params = _sort_order_by(sort, quality_metric_selected)
+    return join, f" ORDER BY {order}", params
 
 
 def _media_id_filter_sql(media_id_filter):
@@ -337,13 +382,14 @@ def count_media_in_dataset(
     return row["n"] if row else 0
 
 
-def media_in_dataset_page(
+def media_in_dataset_page(  # pylint: disable=too-many-arguments
     dataset_id: int,
     offset: int,
     limit: int,
     quality_metric_selected=None,
     media_id_filter=None,
     media_type=None,
+    sort=None,
 ) -> list:
     """Return one page of a dataset's media as dicts (file-name order).
 
@@ -356,22 +402,32 @@ def media_in_dataset_page(
     ``media_id_filter`` optionally restricts the page to a subset of media
     (the review filter); an empty collection yields no rows. ``media_type``
     restricts it to images or videos (the Datasets grid's "Type" filter).
+    ``sort`` is one of the ``SORT_*`` constants, or None for the grid's own
+    file-name order (see :func:`_dataset_media_order`) — the ranking runs in
+    SQL because the grid pages in the database, so a page must already be
+    the right slice of the *whole* dataset.
     """
     if media_id_filter is not None and not media_id_filter:
         return []
     filter_sql, filter_params = _media_id_filter_sql(media_id_filter)
     type_sql, type_params = _media_type_sql(media_type)
+    join, order, sort_params = _dataset_media_order(
+        sort, quality_metric_selected
+    )
     query = (
-        _DATASET_MEDIA_WHERE
+        _DATASET_MEDIA_HEAD
+        + join
+        + _DATASET_MEDIA_TAIL
         + filter_sql
         + type_sql
-        + _DATASET_MEDIA_ORDER
+        + order
         + " LIMIT ? OFFSET ?"
     )
     return _dataset_media_dicts(
         _query_all(
             query,
             (
+                *sort_params,
                 dataset_id,
                 *filter_params,
                 *type_params,

@@ -28,6 +28,8 @@ import { useJobList } from "../store/jobsStore";
 import { Button, Label } from "../components/atoms";
 import { TagChip } from "../components/molecules";
 import { GridCard } from "../components/molecules/GridCard";
+import { GridSortControl } from "../components/molecules/GridSortControl";
+import { GRID_SORT_OPTIONS } from "../lib/gridSorts";
 import { AutoBuildStudio } from "../components/organisms/AutoBuildStudio";
 import { MEDIA_TYPES } from "../lib/mediaTypes";
 import { DatasetComposerModal } from "../components/organisms/DatasetComposerModal";
@@ -137,16 +139,17 @@ export function DatasetsView() {
   const [studioNonce, setStudioNonce] = useState(0);
   // Tab, page and focus are restored after a refresh, so they live in the
   // store. Switching dataset resets them (see uiStore.setDataset).
-  const { tab, page, focusKey, mediaType } = useUiStore(
+  const { tab, page, focusKey, mediaType, sort } = useUiStore(
     (state) => state.datasetsView,
   );
   const setDatasetsView = useUiStore((state) => state.setDatasetsView);
   const setTab = (next: DatasetTab) => setDatasetsView({ tab: next });
   const setPage = (next: number) => setDatasetsView({ page: next });
   // Filtering re-slices the set, so the current page number no longer means
-  // anything: rewind to the first page.
+  // anything: rewind to the first page. Re-ordering it does the same.
   const setMediaType = (next: string) =>
     setDatasetsView({ mediaType: next, page: 1 });
+  const setSort = (next: string) => setDatasetsView({ sort: next, page: 1 });
   const setFocusKey = (next: string | null) =>
     setDatasetsView({ focusKey: next });
   const openCropOverlay = useUiStore((state) => state.openCrop);
@@ -210,7 +213,13 @@ export function DatasetsView() {
     PAGE,
     qualityMetric,
     mediaType,
+    sort,
   );
+  // The page's video lengths, for the duration-sort note: an alias counts as
+  // its own segment, exactly as it was ranked.
+  const durations = (media.data?.items ?? [])
+    .map((card) => card.clip?.duration ?? card.duration ?? 0)
+    .filter((seconds) => seconds > 0);
 
   // Open the Studio for a fresh build (null) or to re-edit a saved dataset.
   // Bumping the nonce drives the Studio's one-shot prefill on this open.
@@ -499,6 +508,13 @@ export function DatasetsView() {
                           </option>
                         ))}
                       </select>
+                      <GridSortControl
+                        value={sort}
+                        onChange={setSort}
+                        options={GRID_SORT_OPTIONS}
+                        durations={durations}
+                        noteSuffix=" · aliases count as their segment"
+                      />
                       <span
                         style={{ fontSize: 11, color: colors.textFaint }}
                       >

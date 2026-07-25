@@ -67,6 +67,11 @@ export const colors = {
   clipBorder: "#24405c",
   clipHoverBg: "#182a3c",
   clipTrack: "#101116",
+  // The ▶ duration badge on a video thumbnail: the clip blue lightened, so it
+  // stays readable over a bright frame, on a near-opaque dark plate.
+  duration: "#8fbde8",
+  durationBg: "rgba(8,12,18,0.88)",
+  durationBorder: "rgba(111,168,220,0.45)",
 
   // Watermark Lab — a dedicated violet surface, so everything that touches
   // virtual patches reads apart from the ember actions and the blue grounding.

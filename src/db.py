@@ -115,7 +115,16 @@ CREATE TABLE IF NOT EXISTS media (
     -- by the editor when a new clip is framed: the profile key ('wan', 'ltx',
     -- 'custom') and the target fps it resolves to.
     fps_mode TEXT,
-    target_fps REAL
+    target_fps REAL,
+    -- Source video timing, filled by the same cheap probe of the Index chain
+    -- that fills width/height: the container's duration in seconds and its
+    -- native frame rate. They back the "duration" badge on every video
+    -- thumbnail and the duration sorts of the three grids, which page in the
+    -- database and so cannot rank on a value probed per card. NULL means
+    -- "unknown" -- an image, an unreadable container, or a video indexed
+    -- before these columns existed -- and always sorts last.
+    duration_sec REAL,
+    source_fps REAL
 );
 
 -- Per-media, per-metric quality scores. A media carries one row per quality
@@ -869,6 +878,10 @@ def ensure_database(db_path=None):
                 # backup) and the media's content identity.
                 ("wm_flattened", "wm_flattened INTEGER NOT NULL DEFAULT 0"),
                 ("wm_flat_sha", "wm_flat_sha TEXT"),
+                # Source video timing, filled by the Index chain: backs the
+                # duration badge and the grids' duration sorts.
+                ("duration_sec", "duration_sec REAL"),
+                ("source_fps", "source_fps REAL"),
             ):
                 _ensure_column(conn, "media", column, definition)
             # Watermark Lab v2 retired the media-level exclusion flag: an
@@ -884,6 +897,15 @@ def ensure_database(db_path=None):
                 "CREATE INDEX IF NOT EXISTS idx_media_parent "
                 "ON media (parent_media_id) "
                 "WHERE parent_media_id IS NOT NULL"
+            )
+            # Same rule for the duration sort: a partial index over the
+            # videos that carry a duration, so ranking a large library by
+            # length stays a range scan. Images (NULL) rank last in both
+            # directions and never need the index.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_duration "
+                "ON media (duration_sec) "
+                "WHERE duration_sec IS NOT NULL"
             )
             _ensure_column(conn, "media_tag", "source", "source TEXT")
             # Subfolder mapping columns on the library table (see

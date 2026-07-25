@@ -104,3 +104,39 @@ def test_a_stop_request_still_ends_the_run(progress):
         library._for_each(  # pylint: disable=protected-access
             chain, _rows("a.png"), "embeddings", lambda row, path: None
         )
+
+
+def test_a_video_is_indexed_with_its_probed_timing(monkeypatch):
+    """The chain writes the duration and source fps the badge reads."""
+    monkeypatch.setattr(
+        library.clips,
+        "probe",
+        lambda path: {"duration": 42.5, "fps": 25.0, "has_audio": True},
+    )
+    assert library._video_timing(  # pylint: disable=protected-access
+        "shoot.mp4"
+    ) == (42.5, 25.0)
+
+
+def test_an_image_carries_no_timing(monkeypatch):
+    """An image is never probed, so it stores NULL and sorts last."""
+
+    def _fail(path):
+        raise AssertionError(f"probed an image: {path}")
+
+    monkeypatch.setattr(library.clips, "probe", _fail)
+    assert library._video_timing(  # pylint: disable=protected-access
+        "photo.png"
+    ) == (None, None)
+
+
+def test_an_unreadable_container_stores_unknown(monkeypatch):
+    """A probe that reports zeros must not persist a zero-second video."""
+    monkeypatch.setattr(
+        library.clips,
+        "probe",
+        lambda path: {"duration": 0.0, "fps": 0.0, "has_audio": False},
+    )
+    assert library._video_timing(  # pylint: disable=protected-access
+        "broken.mp4"
+    ) == (None, None)

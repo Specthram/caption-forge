@@ -469,6 +469,27 @@ def set_video_config(media_id: int, mode=None, fps=None) -> dict:
     return get_video_config(source_id)
 
 
+def set_video_timing(media_id: int, duration_sec=None, source_fps=None):
+    """Persist a source video's probed duration and native frame rate.
+
+    Written by the Index chain beside the dimensions and hashes (see
+    :func:`src.sqlite_store.media.set_media_index`), from the same cheap
+    container probe — :func:`src.clips.probe`. They back the ▶ duration badge
+    on every video thumbnail and the grids' duration sorts, which rank in SQL
+    because the grids page in the database.
+
+    ``None`` means "unknown" (an unreadable container, an image the caller
+    never probed) and is stored as NULL, which always sorts last.
+    """
+    with closing(db.connect()) as conn:
+        with conn:
+            conn.execute(
+                "UPDATE media SET duration_sec = ?, source_fps = ? "
+                "WHERE id = ?",
+                (duration_sec, source_fps, media_id),
+            )
+
+
 def dataset_video_sources(dataset_id: int) -> list:
     """Return the source video ids a dataset's video entries resolve to.
 
