@@ -1591,8 +1591,17 @@ export interface ComposeParams {
   sort?: string;
   semantic_q?: string;
   selected_ids?: number[];
+  /** Ask for the whole filtered id list — "Select all" only. */
+  want_ids?: boolean;
 }
 
+/**
+ * One page of the composer's candidates.
+ *
+ * A POST, not a GET: ``selected_ids`` is an input of the ranking and is
+ * unbounded, so it travels in the body rather than as a query string a
+ * library-wide selection would blow past.
+ */
 export function useDatasetCandidates(
   datasetId: number | null,
   params: ComposeParams,
@@ -1601,11 +1610,30 @@ export function useDatasetCandidates(
   return useQuery({
     queryKey: ["dataset-candidates", datasetId, params],
     queryFn: () =>
-      api.get<ComposeCandidatesPage>(`/datasets/${datasetId}/candidates`, {
-        ...params,
-      }),
+      api.post<ComposeCandidatesPage>(
+        `/datasets/${datasetId}/candidates`,
+        params,
+      ),
     enabled: enabled && datasetId != null,
     placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Fetch every filtered candidate id, for "Select all".
+ *
+ * The page query never carries the list — at library scale it dwarfs the
+ * payload — so the button asks for it once, on click.
+ */
+export function useComposeCandidateIds(datasetId: number | null) {
+  return useMutation({
+    mutationFn: (params: ComposeParams) =>
+      api.post<ComposeCandidatesPage>(`/datasets/${datasetId}/candidates`, {
+        ...params,
+        offset: 0,
+        limit: 0,
+        want_ids: true,
+      }),
   });
 }
 

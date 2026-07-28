@@ -37,8 +37,11 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   so a video-tuned model keeps its own settings.
 - **Rule-based review** — a **Review** sub-tab where a judge model (chosen
   independently from the captioner) checks each caption against plain-language
-  rules per dataset (deterministic, text-only, or vision). Every proposed fix
-  is human-validated in a keyboard-driven wizard — nothing is applied silently.
+  rules per dataset (deterministic, text-only, or vision). Vision rules read
+  images *and* videos — a clip is judged on frames sampled the way the judge
+  profile reads one, a video alias inside its own in/out points. Every proposed
+  fix is human-validated in a keyboard-driven wizard — nothing is applied
+  silently.
 - **Tagging** — WD14 auto-tagger, colored tags in categories, and
   folder→tag mapping rules on import. you can import tags.
 - **Media & dataset browsing** — filter either grid by type (all / images /

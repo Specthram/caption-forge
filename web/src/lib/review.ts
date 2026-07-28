@@ -35,7 +35,7 @@ export const KIND_STYLES: Record<string, KindStyle> = {
     label: "VISION",
     color: colors.info,
     background: "#16222e",
-    hint: "Judged by the VLM against the image — slower, loads each image.",
+    hint: "Judged by the VLM against the pixels — slower; a video is judged on its sampled frames.",
   },
   integrity: {
     label: "INTEGRITY",

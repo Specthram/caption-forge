@@ -26,6 +26,7 @@ every candidate, filters excluded — so a filter change never moves a dot.
 
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 
@@ -75,6 +76,18 @@ SIZE_HEADROOM = 10
 
 # How many advice cards the panel shows at most.
 MAX_ADVICE = 3
+
+# The coverage map draws a density, not a list. Past this many dots the
+# picture stops changing and the browser starts counting DOM nodes, so the
+# point clouds are strided down to it before they reach the wire — a 100k
+# corpus would otherwise ship 100k SVG circles per request.
+MAP_SAMPLE = 1500
+
+# Tile budgets of the batched comparisons, in matrix cells: a tile of the
+# candidate x reference matrix never exceeds them, so the peak memory of a
+# 100k-candidate scan stays flat whatever the selection size.
+_COSINE_CELLS = 2_000_000
+_HASH_CELLS = 4_000_000
 
 MEDIA_TYPE_ANY = "all"
 MEDIA_TYPE_IMAGE = "img"
@@ -166,8 +179,9 @@ class Corpus:  # pylint: disable=too-many-instance-attributes
         vector is absent.
     zones : tuple of Zone
         The empty zones of the corpus.
-    hash_twins : dict
-        ``{media_id: set of media ids}`` sharing a perceptual-hash group.
+    hashes : dict
+        ``{media_id: (phash, dhash)}`` of both sets (see
+        :func:`src.sqlite_store.media_hashes`).
     depth_vectors : dict
         ``{media_id: unit numpy vector}`` — Depth-Anything V2 composition
         signatures, images only. Empty when the depth index step has not run;
@@ -180,8 +194,46 @@ class Corpus:  # pylint: disable=too-many-instance-attributes
     names: dict
     xy: dict
     zones: tuple
-    hash_twins: dict
+    hashes: dict = field(default_factory=dict)
     depth_vectors: dict = field(default_factory=dict)
+
+    @cached_property
+    def hash_table(self) -> tuple:
+        """Return ``(ids, phash, dhash, rows)`` over the hashed media.
+
+        The uint64 form :mod:`src.lookalike` compares, plus
+        ``rows = {media_id: index}`` into the three arrays. Materialised
+        once so a composer session pays the hex conversion a single time.
+        """
+        return _hash_table(self.dataset, self.pool, self.hashes)
+
+    @cached_property
+    def hash_twins(self) -> dict:
+        """Return ``{media_id: set of ids}`` of the hash groups.
+
+        The whole :math:`O(N^2)` grouping, computed on first read only. The
+        composer never touches it — it asks :func:`hash_twin_map` for the
+        handful of references a candidate is compared against — but the
+        auto-build studio ranks against the full map.
+        """
+        return _hash_twins(self.dataset, self.pool, self.hashes)
+
+    @cached_property
+    def gap_ids(self) -> frozenset:
+        """Return the ids sitting inside one of :attr:`zones`.
+
+        A zone circle is inscribed in a cell holding no dataset media, so
+        only candidates can land in one.
+        """
+        return frozenset(
+            media_id
+            for media_id, point in self.xy.items()
+            if any(
+                (point[0] - zone.x) ** 2 + (point[1] - zone.y) ** 2
+                <= zone.r**2
+                for zone in self.zones
+            )
+        )
 
 
 def metric_score(item: dict, metric: str) -> float | None:
@@ -275,15 +327,143 @@ def empty_zones(dataset_points, pool_points) -> tuple:
     )
 
 
-def _hash_twins(items) -> dict:
+def _hashed_items(dataset, pool, hashes) -> list:
+    """Return the media dicts carrying their ``phash`` / ``dhash``."""
+    return [
+        {**item, "phash": pair[0], "dhash": pair[1]}
+        for item, pair in (
+            (item, hashes.get(item["id"]) or (None, None))
+            for item in list(dataset) + list(pool)
+        )
+    ]
+
+
+def _hash_twins(dataset, pool, hashes) -> dict:
     """Return ``{media_id: {media_id}}`` of the perceptual-hash groups."""
-    groups = lookalike.detect(items).groups
+    groups = lookalike.detect(_hashed_items(dataset, pool, hashes)).groups
     twins: dict = {}
     for group in groups:
         members = {media.media_id for media in group.media}
         for media_id in members:
             twins[media_id] = members - {media_id}
     return twins
+
+
+def _hash_table(dataset, pool, hashes) -> tuple:
+    """Return ``(ids, phash, dhash, rows)`` of the hashed media."""
+    ids, phash_hex, dhash_hex = [], [], []
+    for item in list(dataset) + list(pool):
+        pair = hashes.get(item["id"])
+        if not pair or not pair[0] or not pair[1]:
+            continue
+        ids.append(item["id"])
+        phash_hex.append(pair[0])
+        dhash_hex.append(pair[1])
+    if not ids:
+        empty = np.empty(0, dtype=np.uint64)
+        return (), empty, empty, {}
+    return (
+        tuple(ids),
+        lookalike.to_uint64(phash_hex),
+        lookalike.to_uint64(dhash_hex),
+        {media_id: row for row, media_id in enumerate(ids)},
+    )
+
+
+def hash_twin_map(corpus: Corpus, media_ids, reference_ids) -> dict:
+    """Return ``{media_id: set of reference ids}`` within hash reach.
+
+    The batched form of "which references does this candidate perceptually
+    duplicate": one tiled XOR + popcount over ``candidates x references``
+    instead of the whole ``pool x pool`` triangle
+    :func:`src.lookalike.detect` scans. A reference set is the dataset plus
+    the selection, so the cost is linear in the candidate count.
+
+    Parameters
+    ----------
+    corpus : Corpus
+        The session geometry (see :func:`build_corpus`).
+    media_ids : iterable of int
+        The candidates to test.
+    reference_ids : iterable of int
+        The media they are compared against.
+
+    Returns
+    -------
+    dict
+        Only the candidates with at least one twin appear; a candidate is
+        never its own twin.
+    """
+    ids, phash, dhash, rows = corpus.hash_table
+    left = [rows[media_id] for media_id in media_ids if media_id in rows]
+    right = sorted(
+        {rows[media_id] for media_id in reference_ids if media_id in rows}
+    )
+    if not left or not right:
+        return {}
+    right_rows = np.array(right, dtype=np.int64)
+    reference_p = phash[right_rows]
+    reference_d = dhash[right_rows]
+    limit = lookalike.similarity_to_distance(lookalike.DEFAULT_SIMILARITY)
+    block = max(1, _HASH_CELLS // len(right))
+    twins: dict = {}
+    for start in range(0, len(left), block):
+        tile = np.array(left[start : start + block], dtype=np.int64)
+        near = (
+            lookalike.hamming_matrix(phash[tile], reference_p) <= limit
+        ) & (lookalike.hamming_matrix(dhash[tile], reference_d) <= limit)
+        for local, column in zip(*np.nonzero(near)):
+            media_id = ids[int(tile[local])]
+            other = ids[int(right_rows[column])]
+            if other != media_id:
+                twins.setdefault(media_id, set()).add(other)
+    return twins
+
+
+def nearest_reference(corpus: Corpus, media_ids, reference_ids) -> dict:
+    """Return ``{media_id: (reference_id, cosine)}`` of the closest match.
+
+    The batched form of :func:`_cosines`: one tiled matrix product instead
+    of a Python dict comprehension per candidate. At the 100k-candidate
+    scale of the composer that loop *was* the request.
+
+    Returns
+    -------
+    dict
+        Only the embedded candidates with at least one embedded reference
+        other than themselves appear.
+    """
+    left = [media_id for media_id in media_ids if media_id in corpus.vectors]
+    right = sorted(
+        {media_id for media_id in reference_ids if media_id in corpus.vectors}
+    )
+    if not left or not right:
+        return {}
+    columns = {media_id: index for index, media_id in enumerate(right)}
+    reference = np.stack([corpus.vectors[media_id] for media_id in right])
+    block = max(1, _COSINE_CELLS // len(right))
+    nearest: dict = {}
+    for start in range(0, len(left), block):
+        tile = left[start : start + block]
+        similarity = (
+            np.stack([corpus.vectors[media_id] for media_id in tile])
+            @ reference.T
+        )
+        # A picked candidate is its own reference: mask the diagonal it
+        # would otherwise win with a cosine of 1.
+        self_columns = np.array(
+            [columns.get(media_id, -1) for media_id in tile]
+        )
+        masked = np.nonzero(self_columns >= 0)[0]
+        similarity[masked, self_columns[masked]] = -np.inf
+        best = similarity.argmax(axis=1)
+        values = similarity[np.arange(len(tile)), best]
+        for row, media_id in enumerate(tile):
+            cosine = float(values[row])
+            if math.isinf(cosine):
+                continue
+            nearest[media_id] = (right[int(best[row])], cosine)
+    return nearest
 
 
 def build_corpus(dataset, pool, vectors, hashes, depth_vectors=None) -> Corpus:
@@ -323,13 +503,6 @@ def build_corpus(dataset, pool, vectors, hashes, depth_vectors=None) -> Corpus:
         [xy[media_id] for media_id in dataset_ids if media_id in xy],
         [xy[item["id"]] for item in pool if item["id"] in xy],
     )
-    hashable = [
-        {**item, "phash": pair[0], "dhash": pair[1]}
-        for item, pair in (
-            (item, hashes.get(item["id"]) or (None, None))
-            for item in list(dataset) + list(pool)
-        )
-    ]
     return Corpus(
         dataset=list(dataset),
         pool=list(pool),
@@ -337,7 +510,7 @@ def build_corpus(dataset, pool, vectors, hashes, depth_vectors=None) -> Corpus:
         names=names,
         xy=xy,
         zones=zones,
-        hash_twins=_hash_twins(hashable),
+        hashes=dict(hashes),
         depth_vectors=depth_units,
     )
 
@@ -359,6 +532,53 @@ def _cosines(corpus: Corpus, media_id: int, reference_ids) -> dict:
     }
 
 
+def _hash_alert(corpus: Corpus, media_id: int, twins) -> dict:
+    """Return the "probable duplicate" alert of a hash twin."""
+    twin = min(twins)
+    vector = corpus.vectors.get(media_id)
+    other = corpus.vectors.get(twin)
+    cosine = 0.0 if vector is None or other is None else float(vector @ other)
+    return {
+        "media_id": twin,
+        "name": corpus.names.get(twin, ""),
+        "similarity": lookalike.DEFAULT_SIMILARITY,
+        "cosine": round(cosine, 3),
+        "kind": "hash",
+    }
+
+
+def _cosine_alert(corpus: Corpus, nearest) -> dict | None:
+    """Return the "close neighbour" alert of a nearest reference, or None."""
+    if nearest is None:
+        return None
+    other, cosine = nearest
+    if cosine < dataset_quality.NEAR_DUP_COSINE:
+        return None
+    return {
+        "media_id": other,
+        "name": corpus.names.get(other, ""),
+        "similarity": int(round(cosine * 100)),
+        "cosine": round(cosine, 3),
+        "kind": "cosine",
+    }
+
+
+def _alert_of(corpus: Corpus, media_id: int, twins, nearest) -> dict | None:
+    """Return one candidate's alert from the batched lookups."""
+    group = twins.get(media_id)
+    if group:
+        return _hash_alert(corpus, media_id, group)
+    return _cosine_alert(corpus, nearest.get(media_id))
+
+
+def _gain_of(nearest, media_id: int) -> float:
+    """Return one candidate's diversity gain from the batched lookup."""
+    entry = nearest.get(media_id)
+    if entry is None:
+        return 0.0
+    return max(0.0, min(1.0, (1.0 - entry[1]) / GAIN_CEILING))
+
+
 def near_duplicate(
     corpus: Corpus, media_id: int, reference_ids
 ) -> dict | None:
@@ -374,29 +594,14 @@ def near_duplicate(
         ``kind`` is ``"hash"`` or ``"cosine"``.
     """
     references = set(reference_ids) - {media_id}
+    twins = hash_twin_map(corpus, [media_id], references)
+    if twins.get(media_id):
+        return _hash_alert(corpus, media_id, twins[media_id])
     cosines = _cosines(corpus, media_id, references)
-    twins = corpus.hash_twins.get(media_id, set()) & references
-    if twins:
-        twin = sorted(twins)[0]
-        return {
-            "media_id": twin,
-            "name": corpus.names.get(twin, ""),
-            "similarity": lookalike.DEFAULT_SIMILARITY,
-            "cosine": round(cosines.get(twin, 0.0), 3),
-            "kind": "hash",
-        }
     if not cosines:
         return None
     best = max(cosines, key=cosines.get)
-    if cosines[best] < dataset_quality.NEAR_DUP_COSINE:
-        return None
-    return {
-        "media_id": best,
-        "name": corpus.names.get(best, ""),
-        "similarity": int(round(cosines[best] * 100)),
-        "cosine": round(cosines[best], 3),
-        "kind": "cosine",
-    }
+    return _cosine_alert(corpus, (best, cosines[best]))
 
 
 def diversity_gain(corpus: Corpus, media_id: int, reference_ids) -> float:
@@ -415,13 +620,17 @@ def diversity_gain(corpus: Corpus, media_id: int, reference_ids) -> float:
 
 def in_empty_zone(corpus: Corpus, media_id: int) -> bool:
     """Return whether a candidate sits in one of the corpus' empty zones."""
-    point = corpus.xy.get(media_id)
-    if point is None:
-        return False
-    return any(
-        (point[0] - zone.x) ** 2 + (point[1] - zone.y) ** 2 <= zone.r**2
-        for zone in corpus.zones
-    )
+    return media_id in corpus.gap_ids
+
+
+def _similar_ids(corpus: Corpus, media_ids, picked) -> set:
+    """Return the candidates visually close to the selection."""
+    nearest = nearest_reference(corpus, media_ids, picked)
+    return {
+        media_id
+        for media_id, (_other, cosine) in nearest.items()
+        if cosine >= SIMILAR_COSINE
+    }
 
 
 def _similar_to_selection(corpus: Corpus, media_id: int, picked) -> bool:
@@ -549,14 +758,25 @@ def candidates(
     """
     picked = set(picked)
     references = _reference_ids(corpus, picked)
+    pool_ids = [item["id"] for item in corpus.pool]
+    # Every candidate is compared against every reference in two batched
+    # passes, before the loop: the per-item cosine dict and the whole-pool
+    # hash grouping the loop used to trigger were the composer's cost.
+    nearest = nearest_reference(corpus, pool_ids, references)
+    twins = hash_twin_map(corpus, pool_ids, references)
+    similar = (
+        _similar_ids(corpus, pool_ids, picked)
+        if filters.similar_to_selection
+        else None
+    )
     semantic = _semantic_keep(relevance) if relevance else None
     rows = []
     for item in corpus.pool:
         media_id = item["id"]
         selected = media_id in picked
         score = metric_score(item, filters.metric)
-        near = near_duplicate(corpus, media_id, references)
-        gap = in_empty_zone(corpus, media_id)
+        near = _alert_of(corpus, media_id, twins, nearest)
+        gap = media_id in corpus.gap_ids
         if not selected:
             if not _passes_static(item, filters, score):
                 continue
@@ -566,9 +786,7 @@ def candidates(
                 continue
             if filters.gaps_only and not gap:
                 continue
-            if filters.similar_to_selection and not _similar_to_selection(
-                corpus, media_id, picked
-            ):
+            if similar is not None and media_id not in similar:
                 continue
         point = corpus.xy.get(media_id)
         rows.append(
@@ -577,7 +795,7 @@ def candidates(
                 "id": media_id,
                 "name": item["name"],
                 "score": score,
-                "gain": diversity_gain(corpus, media_id, references),
+                "gain": _gain_of(nearest, media_id),
                 "near_dup": near,
                 "in_gap": gap,
                 "xy": _round_point(point),
@@ -589,7 +807,7 @@ def candidates(
 
 def gap_count(corpus: Corpus) -> int:
     """Return how many candidates sit in an empty zone of the corpus."""
-    return sum(1 for item in corpus.pool if in_empty_zone(corpus, item["id"]))
+    return len(corpus.gap_ids)
 
 
 # --- live composition preview ---------------------------------------------
@@ -606,12 +824,22 @@ def _mean_quality(items, metric: str) -> float | None:
 
 
 def _spread(corpus: Corpus, ids) -> float | None:
-    """Return the 0-100 embedding spread of a set of media ids."""
+    """Return the 0-100 embedding spread of a set of media ids.
+
+    The mean pairwise cosine closes in ``O(n)``: over unit vectors the sum
+    of every off-diagonal dot product is ``|sum v|^2 - sum |v|^2``.
+    Materialising the ``n x n`` similarity matrix instead — what
+    :func:`src.embedding_map.mean_pairwise_distance` needs — stops being
+    possible a few thousand media in.
+    """
     vectors = [corpus.vectors[i] for i in ids if i in corpus.vectors]
-    if len(vectors) < 2:
+    count = len(vectors)
+    if count < 2:
         return None
-    similarity = embedding_map.cosine_matrix(np.stack(vectors))
-    distance = embedding_map.mean_pairwise_distance(similarity)
+    stacked = np.stack(vectors)
+    total = stacked.sum(axis=0)
+    off_diagonal = float(total @ total) - float((stacked * stacked).sum())
+    distance = 1.0 - off_diagonal / (count * (count - 1))
     return dataset_quality.spread_score(distance)
 
 
@@ -619,9 +847,12 @@ def duplicate_alerts(corpus: Corpus, picked) -> list:
     """Return one alert per selected media that duplicates the set."""
     picked = set(picked)
     references = _reference_ids(corpus, picked)
+    ids = sorted(picked)
+    nearest = nearest_reference(corpus, ids, references)
+    twins = hash_twin_map(corpus, ids, references)
     alerts = []
-    for media_id in sorted(picked):
-        near = near_duplicate(corpus, media_id, references)
+    for media_id in ids:
+        near = _alert_of(corpus, media_id, twins, nearest)
         if near:
             alerts.append(
                 {
@@ -768,13 +999,29 @@ def _delta(score, base_score):
     return score - base_score
 
 
+def sample_points(points, limit: int = MAP_SAMPLE) -> list:
+    """Return at most ``limit`` points, evenly strided through the set.
+
+    The coverage map draws where the corpus *is*, not a list of media: a
+    regular stride keeps the shape of the cloud and caps what the browser
+    has to lay out (see :data:`MAP_SAMPLE`).
+    """
+    points = list(points)
+    if len(points) <= limit:
+        return points
+    step = len(points) / limit
+    return [points[int(index * step)] for index in range(limit)]
+
+
 def _map_points(corpus: Corpus, ids) -> list:
-    """Return the rounded map points of the media that carry one."""
-    return [
-        [round(corpus.xy[i][0], 2), round(corpus.xy[i][1], 2)]
-        for i in ids
-        if i in corpus.xy
-    ]
+    """Return the rounded, sampled map points of the media that carry one."""
+    return sample_points(
+        [
+            [round(corpus.xy[i][0], 2), round(corpus.xy[i][1], 2)]
+            for i in ids
+            if i in corpus.xy
+        ]
+    )
 
 
 def preview(

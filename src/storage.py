@@ -933,21 +933,27 @@ def review_targets(dataset_ref, caption_type: str, media_ids) -> list:
     """Return per-media review inputs (path + current caption) for a run.
 
     Skips media with no caption revision yet (nothing to review) and, for a
-    vision pass, media with no file on disk.
+    vision pass, media with no file on disk. ``segment`` is the clip spec of a
+    *video alias* (None on anything else): the vision pass samples frames
+    inside it, so the judge reads the footage the caption describes rather
+    than the whole source take.
     """
+    specs = store.clip_specs_bulk([int(key) for key in media_ids])
     targets = []
     for key in media_ids:
         key = str(key)
         text = read_caption(dataset_ref, key, caption_type)
         if not text.strip():
             continue
+        path = media_path(dataset_ref, key)
         targets.append(
             {
                 "key": key,
                 "media_id": int(key),
-                "path": media_path(dataset_ref, key),
+                "path": path,
                 "caption": text,
-                "is_video": is_video_file(media_path(dataset_ref, key) or ""),
+                "is_video": is_video_file(path or ""),
+                "segment": specs.get(int(key)),
             }
         )
     return targets

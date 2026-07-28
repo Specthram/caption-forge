@@ -318,6 +318,38 @@ class MediaIdsBody(BaseModel):
     media_ids: list[int]
 
 
+class ComposeCandidatesBody(BaseModel):
+    """Body of the dataset composer's candidate page.
+
+    The whole left rail and toolbar in one payload. It travels as a body
+    rather than as query parameters because ``selected_ids`` is unbounded:
+    a library-wide "Select all" would put a hundred thousand repeated keys
+    in the query string.
+    """
+
+    offset: int = 0
+    limit: int = 60
+    tag_ids: list[int] = []
+    exclude_tag_ids: list[int] = []
+    match: str = "any"
+    favorites_only: bool = False
+    metric: str = DEFAULT_METRIC
+    min_score: float = 0.0
+    min_side: int = 0
+    exclude_blur: bool = False
+    exclude_noise: bool = False
+    media_type: str = "all"
+    hide_near_dups: bool = False
+    gaps_only: bool = False
+    similar_to_selection: bool = False
+    sort: str = "quality"
+    semantic_q: str = ""
+    selected_ids: list[int] = []
+    # "Select all" asks for the filtered id list; every other request
+    # leaves it out and gets an empty one.
+    want_ids: bool = False
+
+
 class ComposePreviewBody(BaseModel):
     """Body of the dataset composer's live composition preview."""
 

@@ -146,23 +146,6 @@ def _review_all(progress: Progress, params, keys) -> int:
     return result.get("findings", 0)
 
 
-def _video_sampling(profile: dict | None) -> captioner.VideoSampling:
-    """Return the profile's frame sampling (factory values without one).
-
-    A profile stored before the sampling moved onto profiles carries none of
-    the three fields until it is next saved, so each one falls back to the
-    factory value rather than raising.
-    """
-    if not profile:
-        return captioner.VideoSampling()
-    factory = captioner.VideoSampling()
-    return captioner.VideoSampling(
-        fps=profile.get("vid_fps") or factory.fps,
-        seconds=profile.get("vid_secs") or factory.seconds,
-        resolution=profile.get("vid_res") or factory.resolution,
-    )
-
-
 def _caption_one(
     path: str, params, seed: int, profile: dict | None, segment=None
 ) -> str:
@@ -188,7 +171,7 @@ def _caption_one(
             seed,
             think_mode=think_mode,
             segment=segment,
-            sampling=_video_sampling(profile),
+            sampling=captioner.sampling_from_profile(profile),
         )
     return captioner.generate_caption(
         path,

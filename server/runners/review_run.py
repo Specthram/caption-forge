@@ -5,7 +5,9 @@ Three passes over the targeted media, unified into one finding queue:
 * **det** — deterministic rules (trigger word). No model, so it runs first
   and for free.
 * **text** — text-only rules judged by the LLM with no image loaded.
-* **vision** — rules that need the image, judged by the VLM.
+* **vision** — rules that need the pixels, judged by the VLM. An image is
+  loaded as is; a video is judged on frames sampled the way the judge profile
+  reads a clip (a video alias inside its own segment).
 
 The judge is a model profile chosen independently from the captioner: it is
 swapped into VRAM for the run and freed in a ``finally`` (house rule — a
@@ -106,23 +108,53 @@ def _record(run_id, target, rule, note, caption_after, caption_type) -> None:
     )
 
 
-def _judge_rule(rule, target, seed) -> dict | None:
+def _judge_sampling(judge_profile_id):
+    """Return the frame sampling the judge reads a clip with.
+
+    The judge profile's own video sampling, so a clip is shown to the judge
+    the way that model is configured to read one; ``None`` (use whatever is
+    loaded) falls back to the resident profile, and factory values when even
+    that is unknown.
+    """
+    # pylint: disable=import-outside-toplevel
+    from src import captioner, model_profiles
+
+    profile_id = judge_profile_id
+    if profile_id is None:
+        profile_id = model_profiles.get_loaded_id()
+    profile = None
+    if profile_id is not None:
+        profile = model_profiles.get_profile(profile_id)
+    return captioner.sampling_from_profile(profile)
+
+
+def _judge_rule(rule, target, seed, sampling) -> dict | None:
     """Run one text/vision rule against a media; return a finding or None.
 
-    A text rule is judged with no image; a vision rule loads the image
-    (videos are skipped for vision). The raw answer is parsed and passed
-    through the anti-free-rewrite guard.
+    A text rule is judged with no image; a vision rule loads the pixels — an
+    image directly, a video through its sampled frames (its own segment for a
+    video alias). The raw answer is parsed and passed through the
+    anti-free-rewrite guard.
     """
     # pylint: disable=import-outside-toplevel
     from src import captioner
 
     prompt = caption_judge.build_prompt(rule["text"], target["caption"])
     if rule["kind"] == "vlm":
-        if not target["path"] or target["is_video"]:
+        if not target["path"]:
             return None
-        raw = captioner.generate_caption(
-            target["path"], prompt, 0.0, seed, think_mode="off"
-        )
+        if target["is_video"]:
+            raw = captioner.judge_video(
+                target["path"],
+                prompt,
+                seed,
+                segment=target.get("segment"),
+                sampling=sampling,
+            )
+        else:
+            raw = captioner.generate_caption(
+                target["path"], prompt, 0.0, seed, think_mode="off"
+            )
     else:
         raw = captioner.generate_text(prompt, seed=seed)
     verdict = caption_judge.parse_judgement(raw)
@@ -256,9 +288,17 @@ def _run_model_pass(
         progress.warn("no judge model loaded — model rules skipped")
         return
     model_rules = text_rules + vision_rules
+    sampling = _judge_sampling(judge_profile_id)
     try:
         _judge_targets(
-            run_id, targets, model_rules, seed, caption_type, progress, state
+            run_id,
+            targets,
+            model_rules,
+            seed,
+            caption_type,
+            progress,
+            state,
+            sampling,
         )
     finally:
         if loaded:
@@ -269,12 +309,12 @@ def _run_model_pass(
 
 
 def _judge_targets(
-    run_id, targets, model_rules, seed, caption_type, progress, state
+    run_id, targets, model_rules, seed, caption_type, progress, state, sampling
 ):
     """Judge every target against the model rules, recording findings."""
     for target in targets:
         for rule in model_rules:
-            finding = _judge_rule(rule, target, seed)
+            finding = _judge_rule(rule, target, seed, sampling)
             if finding is not None:
                 _record(
                     run_id,

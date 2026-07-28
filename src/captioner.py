@@ -695,6 +695,13 @@ def generate_text(
 # (Gemma 3 / 3n, all GGUF) reads the sampled frames as still images instead.
 _NATIVE_VIDEO_FAMILIES = ("qwen3", "qwen2.5", "gemma4")
 
+# The sentence closing a clip's preamble, right before the caller's prompt.
+# Captioning asks for a description; the Review sub-tab's judge asks for its
+# JSON verdict instead, so "describe the video" never overrides the
+# JSON-only contract of :func:`src.caption_judge.build_prompt`.
+DESCRIBE_TASK = "describe the video as a whole."
+JUDGE_TASK = "follow the instructions below about it."
+
 
 class VideoSampling(NamedTuple):
     """How a clip is turned into frames before it reaches the VLM.
@@ -710,6 +717,25 @@ class VideoSampling(NamedTuple):
     resolution: int = DEFAULT_VIDEO_RESOLUTION
 
 
+def sampling_from_profile(profile: dict | None) -> VideoSampling:
+    """Return a model profile's frame sampling (factory values without one).
+
+    A profile stored before the sampling moved onto profiles carries none of
+    the three fields until it is next saved, so each one falls back to the
+    factory value rather than raising. Shared by the captioning batch and the
+    Review sub-tab's vision pass, so a judge reads a clip exactly like the
+    captioner did.
+    """
+    if not profile:
+        return VideoSampling()
+    factory = VideoSampling()
+    return VideoSampling(
+        fps=profile.get("vid_fps") or factory.fps,
+        seconds=profile.get("vid_secs") or factory.seconds,
+        resolution=profile.get("vid_res") or factory.resolution,
+    )
+
+
 def _video_timing(timestamps: list) -> str:
     """Return a sentence describing the clip's span and pace, or ""."""
     if timestamps and len(timestamps) > 1:
@@ -723,27 +749,32 @@ def _video_timing(timestamps: list) -> str:
 
 
 def _compose_video_prompt(
-    kind: str, n_frames: int, timestamps: list, body: str
+    kind: str,
+    n_frames: int,
+    timestamps: list,
+    body: str,
+    task: str = DESCRIBE_TASK,
 ) -> str:
     """Prepend the path-specific preamble and timing hint to the body.
 
     ``kind`` is ``"native"`` (the model sees a real video) or ``"frames"`` (the
     model sees still images). ``body`` is the user's editable video prompt.
+    ``task`` closes the preamble: captioning asks for a description, the
+    review judge for a verdict (see :data:`JUDGE_TASK`).
     """
     timing = _video_timing(timestamps)
     if kind == "native":
         preamble = (
             "You are shown a short video clip. "
             f"{timing}Watch it as one continuous moving shot and "
-            "describe the video as a whole.\n\n"
+            f"{task}\n\n"
         )
     else:
         preamble = (
             f"You are shown {n_frames} still frames extracted in "
             "chronological order from a SINGLE video clip — not "
             f"separate images. {timing}Read them together as one "
-            "continuous moving shot and describe the video as a "
-            "whole.\n\n"
+            f"continuous moving shot and {task}\n\n"
         )
     return preamble + body
 
@@ -891,6 +922,7 @@ def generate_captions_for_video(
     think_mode: str = "auto",
     segment=None,
     sampling: VideoSampling | None = None,
+    task: str = DESCRIBE_TASK,
 ) -> str:
     """Caption a video, using native video input where the model supports it.
 
@@ -903,6 +935,9 @@ def generate_captions_for_video(
     :func:`src.sqlite_store.clips.clip_spec`): frames are sampled inside its
     in/out points and cropped to its rectangle, so the caption describes the
     sample the trainer will actually be given.
+
+    ``task`` overrides what the preamble asks for; :func:`judge_video` passes
+    the review judge's, everything else captions.
 
     Raises
     ------
@@ -923,6 +958,7 @@ def generate_captions_for_video(
                 think_mode,
                 segment,
                 sampling,
+                task,
             )
         if fmt in {"transformers", "gguf-vision"}:
             return _caption_video_frames(
@@ -933,6 +969,7 @@ def generate_captions_for_video(
                 think_mode,
                 segment,
                 sampling,
+                task,
             )
         return _caption_video_per_frame(
             video_path,
@@ -961,12 +998,15 @@ def _caption_video_native(
     think_mode: str,
     segment=None,
     sampling: VideoSampling | None = None,
+    task: str = DESCRIBE_TASK,
 ) -> str:
     """Caption a clip as a native video (the processor adds the timestamps)."""
     frames, timestamps, metadata = _sampled_resized(
         video_path, sampling or VideoSampling(), segment
     )
-    prompt = _compose_video_prompt("native", len(frames), timestamps, body)
+    prompt = _compose_video_prompt(
+        "native", len(frames), timestamps, body, task
+    )
 
     video = np.stack([np.asarray(f) for f in frames])
     height, width = int(video.shape[1]), int(video.shape[2])
@@ -996,12 +1036,15 @@ def _caption_video_frames(
     think_mode: str,
     segment=None,
     sampling: VideoSampling | None = None,
+    task: str = DESCRIBE_TASK,
 ) -> str:
     """Caption a clip as still frames (Gemma 3/3n transformers or GGUF)."""
     frames, timestamps, _ = _sampled_resized(
         video_path, sampling or VideoSampling(), segment
     )
-    prompt = _compose_video_prompt("frames", len(frames), timestamps, body)
+    prompt = _compose_video_prompt(
+        "frames", len(frames), timestamps, body, task
+    )
     if loader.current_format == "gguf-vision":
         return _caption_video_gguf(
             frames, timestamps, prompt, temperature, seed, think_mode
@@ -1039,3 +1082,48 @@ def _caption_video_per_frame(
             f"[{int(seconds // 60):02d}:{int(seconds % 60):02d}] {caption}"
         )
     return "\n".join(captions)
+
+
+def judge_video(
+    video_path: str,
+    prompt: str,
+    seed: int,
+    segment=None,
+    sampling: VideoSampling | None = None,
+) -> str:
+    """Run a judge prompt over a clip and return the model's raw answer.
+
+    The video counterpart of :func:`generate_caption` for the Review sub-tab's
+    vision pass: the clip is shown exactly the way a caption run showed it —
+    same sampling, same segment, native video or interleaved frames — but the
+    preamble closes on :data:`JUDGE_TASK`, so the judge's JSON-only contract
+    is not overridden by "describe the video as a whole".
+
+    Backends that caption a clip frame by frame (single-image models, text-only
+    GGUF) would answer one JSON object per frame, which no verdict parser can
+    read; they judge the middle frame instead — one image, one verdict.
+    Temperature is 0 and reasoning off, like the image path.
+
+    Raises
+    ------
+    CaptionError
+        If the video cannot be read or generation fails.
+    """
+    sampling = sampling or VideoSampling()
+    if loader.current_format in {"transformers", "gguf-vision"}:
+        return generate_captions_for_video(
+            video_path,
+            prompt,
+            0.0,
+            seed,
+            think_mode="off",
+            segment=segment,
+            sampling=sampling,
+            task=JUDGE_TASK,
+        )
+    frames, _timestamps, _metadata = _sampled_resized(
+        video_path, sampling, segment
+    )
+    return generate_caption(
+        frames[len(frames) // 2], prompt, 0.0, seed, think_mode="off"
+    )

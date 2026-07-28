@@ -108,6 +108,43 @@ class TestNearDuplicate:
         assert dataset_compose.near_duplicate(corpus, 2, []) is None
 
 
+class TestBatchedComparisons:
+    """The batched lookups the candidate loop runs on."""
+
+    def test_nearest_reference_matches_the_single_shot_cosine(self):
+        """The tiled product agrees with the per-candidate dict."""
+        corpus = _corpus(
+            [_media(1)], [_media(2), _media(3)], {1: 0.0, 2: 30.0, 3: 70.0}
+        )
+        nearest = dataset_compose.nearest_reference(corpus, [2, 3], [1])
+        assert nearest[2][0] == 1
+        assert nearest[2][1] == pytest.approx(math.cos(math.radians(30)))
+        assert nearest[3][1] == pytest.approx(math.cos(math.radians(70)))
+
+    def test_a_selected_candidate_is_not_its_own_reference(self):
+        """A picked media sits in both sets; its own cosine is masked."""
+        corpus = _corpus([], [_media(1), _media(2)], {1: 0.0, 2: 40.0})
+        nearest = dataset_compose.nearest_reference(corpus, [1, 2], [1, 2])
+        assert nearest[1] == (2, pytest.approx(math.cos(math.radians(40))))
+
+    def test_a_lone_reference_set_yields_nothing(self):
+        """A candidate compared only against itself has no nearest."""
+        corpus = _corpus([], [_media(1)], {1: 0.0})
+        assert dataset_compose.nearest_reference(corpus, [1], [1]) == {}
+
+    def test_hash_twin_map_only_pairs_with_the_references(self):
+        """Two twins outside the reference set raise nothing."""
+        hashes = {media_id: ("f" * 16, "e" * 16) for media_id in (1, 2, 3)}
+        corpus = _corpus(
+            [_media(1)],
+            [_media(2), _media(3)],
+            {1: 0.0, 2: 80.0, 3: 80.0},
+            hashes,
+        )
+        twins = dataset_compose.hash_twin_map(corpus, [2, 3], [1])
+        assert twins == {2: {1}, 3: {1}}
+
+
 class TestDiversityGain:
     """Tests for :func:`dataset_compose.diversity_gain`."""
 

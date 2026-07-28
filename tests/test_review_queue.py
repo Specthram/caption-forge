@@ -11,6 +11,7 @@ from PIL import Image
 
 from server.runners.review_run import review_run_body
 from server.schemas import ReviewRunBody
+from src import captioner, loader
 from src import sqlite_store as store
 from src import storage
 
@@ -338,3 +339,110 @@ class TestFindingMediaKind:
             if f["media_id"] == clip["id"]
         )
         assert finding["is_video"] is True
+
+
+_CLIP_CAPTION = "a square on the grass."
+_CLIP_FIXED = "a square sliding on the grass."
+_VERDICT = (
+    '{"violates": true, "note": "no motion", '
+    f'"corrected_caption": "{_CLIP_FIXED}"}}'
+)
+
+
+@pytest.fixture(name="clip_dataset")
+def _clip_dataset(dataset, tmp_path):
+    """Add a captioned video to the dataset; return its ids."""
+    takes = tmp_path / "takes"
+    takes.mkdir()
+    (takes / "clip.mp4").write_bytes(b"not a real mp4")
+    store.scan_library(store.create_library("takes", str(takes)))
+    clip = next(
+        row
+        for row in store.list_library_media()
+        if (row["name"] or "").endswith(".mp4")
+    )
+    dataset_id = dataset["dataset_id"]
+    store.add_media_to_dataset(dataset_id, clip["id"])
+    storage.write_caption(dataset_id, str(clip["id"]), "txt", _CLIP_CAPTION)
+    return {"dataset_id": dataset_id, "clip_id": clip["id"]}
+
+
+def _run_vision(dataset_id, media_ids):
+    """Run a vision-only review synchronously through the job body."""
+    rule = storage.create_review_rule(
+        dataset_id, "the caption must describe the motion.", True
+    )
+    body = ReviewRunBody(
+        dataset_id=dataset_id,
+        caption_type="txt",
+        media_ids=media_ids,
+        judge_profile_id=None,
+        scope="all",
+        rule_ids=[rule["id"]],
+        seed=7,
+    )
+    return review_run_body(body)(_Progress())
+
+
+class TestVisionPassOnVideo:
+    """A vision rule judges a video on its frames, not just images."""
+
+    @pytest.fixture(name="judged", autouse=True)
+    def _judged(self, monkeypatch):
+        """Stub the model calls; record what the vision pass asked for."""
+        calls = {"video": [], "image": []}
+
+        def _judge_video(path, prompt, seed, segment=None, sampling=None):
+            calls["video"].append(
+                {
+                    "path": path,
+                    "prompt": prompt,
+                    "seed": seed,
+                    "segment": segment,
+                    "sampling": sampling,
+                }
+            )
+            return _VERDICT
+
+        def _generate_caption(path, prompt, temperature, seed, **kwargs):
+            # pylint: disable=unused-argument
+            calls["image"].append(path)
+            return _VERDICT
+
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(captioner, "judge_video", _judge_video)
+        monkeypatch.setattr(captioner, "generate_caption", _generate_caption)
+        return calls
+
+    def test_video_is_judged(self, clip_dataset, judged):
+        """The clip reaches the judge instead of being skipped."""
+        result = _run_vision(
+            clip_dataset["dataset_id"], [clip_dataset["clip_id"]]
+        )
+        assert len(judged["video"]) == 1
+        assert judged["video"][0]["path"].endswith("clip.mp4")
+        assert judged["video"][0]["seed"] == 7
+        assert result["findings"] == 1
+
+    def test_video_finding_is_recorded(self, clip_dataset, judged):
+        """The verdict lands as a pending finding on the clip."""
+        # pylint: disable=unused-argument
+        _run_vision(clip_dataset["dataset_id"], [clip_dataset["clip_id"]])
+        finding = next(
+            f
+            for f in storage.review_findings(clip_dataset["dataset_id"])
+            if f["media_id"] == clip_dataset["clip_id"]
+        )
+        assert finding["caption_after"] == _CLIP_FIXED
+        assert finding["rule_kind"] == "vlm"
+
+    def test_video_carries_factory_sampling(self, clip_dataset, judged):
+        """With no judge profile the clip is sampled with factory values."""
+        _run_vision(clip_dataset["dataset_id"], [clip_dataset["clip_id"]])
+        assert judged["video"][0]["sampling"] == captioner.VideoSampling()
+
+    def test_image_still_goes_through_the_image_path(self, dataset, judged):
+        """An image is judged by :func:`generate_caption`, unchanged."""
+        _run_vision(dataset["dataset_id"], [int(dataset["key"])])
+        assert judged["video"] == []
+        assert len(judged["image"]) == 1

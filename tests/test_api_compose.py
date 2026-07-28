@@ -63,9 +63,9 @@ def _client(scenario):
 
 
 def _candidates(client, dataset_id, **params):
-    """GET the composer's candidates and return the decoded payload."""
-    response = client.get(
-        f"/api/datasets/{dataset_id}/candidates", params=params
+    """POST the composer's filters and return the decoded payload."""
+    response = client.post(
+        f"/api/datasets/{dataset_id}/candidates", json=params
     )
     assert response.status_code == 200
     return response.json()
@@ -124,6 +124,26 @@ def test_candidates_page_the_filtered_set(client):
     body = _candidates(test_client, scenario["dataset_id"], limit=1)
     assert body["total"] == 2
     assert len(body["items"]) == 1
+
+
+def test_the_filtered_id_list_is_opt_in(client):
+    """Select all asks for the ids; every other request ships none."""
+    test_client, scenario = client
+    assert _candidates(test_client, scenario["dataset_id"])["ids"] == []
+    body = _candidates(test_client, scenario["dataset_id"], want_ids=True)
+    assert sorted(body["ids"]) == sorted(scenario["ids"][1:])
+
+
+def test_linking_media_drops_the_cached_corpus(client):
+    """A media added to the dataset leaves the candidate pool at once."""
+    test_client, scenario = client
+    dataset_id = scenario["dataset_id"]
+    assert _candidates(test_client, dataset_id)["pool"] == 2
+    test_client.post(
+        f"/api/datasets/{dataset_id}/media",
+        json={"media_ids": [scenario["ids"][1]]},
+    )
+    assert _candidates(test_client, dataset_id)["pool"] == 1
 
 
 def test_a_semantic_query_is_skipped_without_vectors(client):

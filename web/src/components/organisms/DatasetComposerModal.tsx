@@ -18,10 +18,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAddDatasetMedia,
+  useComposeCandidateIds,
   useComposePreview,
   useDatasetCandidates,
   useReleaseComposeModel,
 } from "../../api/hooks";
+import type { ComposeParams } from "../../api/hooks";
 import type { ComposeCandidate, ComposePreview } from "../../api/types";
 import { colors, font, radii } from "../../design/tokens";
 import { CoverageMap } from "../molecules/CoverageMap";
@@ -31,6 +33,14 @@ import { CompareOverlay } from "./CompareOverlay";
 
 const PAGE = 60;
 const DEBOUNCE_MS = 300;
+
+/**
+ * How many selection thumbnails the right panel strips out.
+ *
+ * "Select all" over a six-figure library would otherwise mount one <img>
+ * — and fire one thumbnail request — per picked media.
+ */
+const STRIP_THUMBS = 60;
 
 const DANGER_BG = "#241715";
 const DANGER_BORDER = "#3a2622";
@@ -124,10 +134,12 @@ export function DatasetComposerModal({
   const [gapsMode, setGapsMode] = useState(false);
   const [similarMode, setSimilarMode] = useState(false);
   const [picked, setPicked] = useState<number[]>([]);
+  const [allPicked, setAllPicked] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
   const [compare, setCompare] = useState<ComposeCandidate | null>(null);
 
   const add = useAddDatasetMedia();
+  const selectAll = useComposeCandidateIds(datasetId);
   const release = useReleaseComposeModel();
   const releaseRef = useRef(release);
   releaseRef.current = release;
@@ -135,9 +147,12 @@ export function DatasetComposerModal({
   const debouncedSearch = useDebounced(search, DEBOUNCE_MS);
   const debouncedPicked = useDebounced(picked, DEBOUNCE_MS);
 
-  // Reset the pager whenever the filtered set changes underneath it.
+  // Reset the pager — and the "everything is picked" flag, which only ever
+  // described the set that was filtered at the time — whenever the filtered
+  // set changes underneath them.
   useEffect(() => {
     setPage(1);
+    setAllPicked(false);
   }, [
     include,
     exclude,
@@ -160,9 +175,8 @@ export function DatasetComposerModal({
   // VRAM back when the composer goes away.
   useEffect(() => () => void releaseRef.current.mutate(), []);
 
-  const candidates = useDatasetCandidates(
-    datasetId,
-    {
+  const params = useMemo<ComposeParams>(
+    () => ({
       offset: (page - 1) * PAGE,
       limit: PAGE,
       favorites_only: favOnly,
@@ -181,9 +195,29 @@ export function DatasetComposerModal({
       sort,
       semantic_q: debouncedSearch,
       selected_ids: debouncedPicked,
-    },
-    true,
+    }),
+    [
+      page,
+      favOnly,
+      include,
+      exclude,
+      match,
+      metric,
+      minScore,
+      minSide,
+      excludeBlur,
+      excludeNoise,
+      mediaType,
+      hideNearDups,
+      gapsMode,
+      similarMode,
+      sort,
+      debouncedSearch,
+      debouncedPicked,
+    ],
   );
+
+  const candidates = useDatasetCandidates(datasetId, params, true);
 
   const preview = useComposePreview(
     datasetId,
@@ -202,18 +236,23 @@ export function DatasetComposerModal({
   );
   const hoveredPoint = hovered != null ? byId.get(hovered)?.xy ?? null : null;
 
-  const toggle = (id: number) =>
+  const toggle = (id: number) => {
+    setAllPicked(false);
     setPicked((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  };
 
-  // Every id passing the current filters (all pages), from the same payload
-  // the grid pages through — "Select all" picks the whole filtered set.
-  const filteredIds = useMemo(() => data?.ids ?? [], [data]);
-  const allPicked =
-    filteredIds.length > 0 && filteredIds.every((id) => picked.includes(id));
+  // "Select all" picks every id passing the current filters, all pages. The
+  // page payload does not carry that list — at library scale it dwarfs
+  // everything else — so the button asks for it once, on click.
   const selectAllFiltered = () =>
-    setPicked((prev) => [...new Set([...prev, ...filteredIds])]);
+    selectAll.mutate(params, {
+      onSuccess: (page) => {
+        setPicked((prev) => [...new Set([...prev, ...page.ids])]);
+        setAllPicked(true);
+      },
+    });
 
   const confirm = () => {
     if (picked.length === 0) return;
@@ -395,24 +434,19 @@ export function DatasetComposerModal({
               <div style={{ flex: 1 }} />
               <button
                 onClick={selectAllFiltered}
-                disabled={filteredIds.length === 0 || allPicked}
+                disabled={total === 0 || allPicked || selectAll.isPending}
                 title="Select every candidate passing the current filters (all pages)"
                 style={{
                   ...pagerButton,
                   fontSize: 11,
                   color:
-                    filteredIds.length === 0 || allPicked
+                    total === 0 || allPicked
                       ? colors.textFaint
                       : colors.textSecondary,
-                  cursor:
-                    filteredIds.length === 0 || allPicked
-                      ? "default"
-                      : "pointer",
+                  cursor: total === 0 || allPicked ? "default" : "pointer",
                 }}
               >
-                {allPicked
-                  ? "✓ All selected"
-                  : `☑ Select all (${filteredIds.length})`}
+                {allPicked ? "✓ All selected" : `☑ Select all (${total})`}
               </button>
               <span style={counter}>
                 {total} / {data?.pool ?? 0} candidates
@@ -510,10 +544,14 @@ export function DatasetComposerModal({
             candidates={data?.pool_points ?? []}
             hovered={hoveredPoint}
             gapsMode={gapsMode}
-            onClear={() => setPicked([])}
-            onRemove={(id) =>
-              setPicked((prev) => prev.filter((x) => x !== id))
-            }
+            onClear={() => {
+              setPicked([]);
+              setAllPicked(false);
+            }}
+            onRemove={(id) => {
+              setAllPicked(false);
+              setPicked((prev) => prev.filter((x) => x !== id));
+            }}
           />
         </div>
 
@@ -910,7 +948,7 @@ function CompositionPanel({
           </span>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-          {picked.map((id) => (
+          {picked.slice(0, STRIP_THUMBS).map((id) => (
             <img
               key={id}
               src={thumbUrl(id)}
@@ -920,6 +958,11 @@ function CompositionPanel({
             />
           ))}
         </div>
+        {picked.length > STRIP_THUMBS && (
+          <div style={legendMono}>
+            + {picked.length - STRIP_THUMBS} more selected
+          </div>
+        )}
       </div>
     </div>
   );

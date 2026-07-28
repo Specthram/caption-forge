@@ -194,8 +194,8 @@ def test_dataset_crud_and_media(client):
     dataset_id = created["id"]
     media_id = int(scenario["key"])
 
-    candidates = test_client.get(
-        f"/api/datasets/{dataset_id}/candidates"
+    candidates = test_client.post(
+        f"/api/datasets/{dataset_id}/candidates", json={}
     ).json()
     assert candidates["total"] >= 1
 

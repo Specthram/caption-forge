@@ -519,10 +519,18 @@ export interface ComposeCandidatesPage {
   total: number;
   /** How many candidates exist before any filter. */
   pool: number;
-  /** Every filtered candidate id (not just the page) — "Select all". */
+  /**
+   * Every filtered candidate id — "Select all". Empty unless the request
+   * asked for it (``want_ids``): at library scale the list dwarfs the
+   * rest of the payload.
+   */
   ids: number[];
   items: ComposeCandidate[];
-  /** Map point of every filtered candidate, not just the page. */
+  /**
+   * A sampled map cloud of the filtered set, not just the page, and not
+   * one point per candidate: the map draws a density, and the server
+   * strides it down before the browser has to lay it out.
+   */
   pool_points: [number, number][];
   gap_count: number;
   semantic_available: boolean;

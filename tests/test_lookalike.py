@@ -39,14 +39,14 @@ class TestHammingMatrix:
         """XOR + popcount matches hand-computed bit differences."""
         left = np.array([0b0000, 0b1111], dtype=np.uint64)
         right = np.array([0b0000, 0b1010, 0b1111], dtype=np.uint64)
-        matrix = lookalike._hamming_matrix(left, right)
+        matrix = lookalike.hamming_matrix(left, right)
         assert matrix.tolist() == [[0, 2, 4], [4, 2, 0]]
 
     def test_full_64_bit_distance(self):
         """A hash and its complement differ in all 64 bits."""
         left = np.array([0], dtype=np.uint64)
         right = np.array([np.uint64(0xFFFFFFFFFFFFFFFF)], dtype=np.uint64)
-        assert lookalike._hamming_matrix(left, right)[0, 0] == 64
+        assert lookalike.hamming_matrix(left, right)[0, 0] == 64
 
 
 class TestScoreDistanceMapping:
