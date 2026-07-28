@@ -11,7 +11,7 @@
  * each file the one its media type calls for.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useDatasetMediaCounts,
   useDatasets,
@@ -115,6 +115,8 @@ export function CaptionLeftPanel() {
   const counts = useDatasetMediaCounts(datasetId);
   const promptTabIsVideo = gen.promptTab === "vid";
   const [selectedTitle, setSelectedTitle] = useState("");
+  // The `profile:remembered preset` pair the prompts were last synced from.
+  const syncedRef = useRef<string | null>(null);
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
   const [replaceWith, setReplaceWith] = useState("");
   const replacePreview = useReplacePreview(
@@ -184,16 +186,22 @@ export function CaptionLeftPanel() {
   // Selecting a profile applies the preset it last used (auto-remembered) as
   // the panel's current prompts — both texts — falling back to the first.
   useEffect(() => {
-    if (prompts.data) {
-      const list = prompts.data.prompts;
-      const preset =
-        list.find((p) => p.title === active?.prompt) ?? list[0];
-      gen.set({
-        prompt: preset?.prompt ?? "",
-        promptVid: preset?.video_prompt ?? "",
-      });
-      setSelectedTitle(preset?.title ?? "");
-    }
+    if (!prompts.data) return;
+    const list = prompts.data.prompts;
+    const key = `${active?.id ?? ""}:${active?.prompt ?? ""}`;
+    // The list re-fetches on every save or delete. Re-applying it then would
+    // snap the select back to the profile's older preset (and overwrite the
+    // texts with it), so only a profile — or the preset it remembers —
+    // drives a re-sync; a live selection that still exists is kept.
+    const stillThere = list.some((p) => p.title === selectedTitle);
+    if (syncedRef.current === key && stillThere) return;
+    syncedRef.current = key;
+    const preset = list.find((p) => p.title === active?.prompt) ?? list[0];
+    gen.set({
+      prompt: preset?.prompt ?? "",
+      promptVid: preset?.video_prompt ?? "",
+    });
+    setSelectedTitle(preset?.title ?? "");
     // Only re-sync when the presets or the active profile change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prompts.data, active?.id, active?.prompt]);
@@ -255,15 +263,23 @@ export function CaptionLeftPanel() {
   const saveCopy = () => {
     if (!modelType) return;
     const title = window.prompt("Save prompt as:", `${selectedTitle} copy`);
-    if (title) {
-      savePrompt.mutate({
+    if (!title) return;
+    savePrompt.mutate(
+      {
         model_type: modelType,
         title,
         prompt: gen.prompt,
         video_prompt: gen.promptVid,
-      });
-      setSelectedTitle(title);
-    }
+      },
+      {
+        // A saved preset becomes the selected one — and the profile's
+        // remembered one, so it is still selected next session.
+        onSuccess: () => {
+          setSelectedTitle(title);
+          if (active) rememberPrompt.mutate({ id: active.id, title });
+        },
+      },
+    );
   };
 
   return (
