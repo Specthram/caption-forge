@@ -134,9 +134,19 @@ def _review_all(progress: Progress, params, keys) -> int:
     from server.runners.review_run import review_run_body
     from server.schemas import ReviewRunBody
 
+    # The rules belong to the prompt preset these captions were just written
+    # with, so the run is scoped to the captioner profile's own preset — not
+    # to whichever one the panel has since moved to.
+    profile = (
+        model_profiles.get_profile(params.profile_id)
+        if params.profile_id is not None
+        else None
+    )
     body = ReviewRunBody(
         dataset_id=params.dataset_id,
         caption_type=params.caption_type,
+        model_type=(profile or {}).get("type", ""),
+        preset_title=(profile or {}).get("prompt", ""),
         media_ids=[int(key) for key in keys],
         judge_profile_id=params.review_judge_profile_id,
         scope="all",

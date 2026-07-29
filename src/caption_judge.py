@@ -276,8 +276,9 @@ def _target_word(rule_text: str, trigger_words) -> str | None:
     """Return the trigger word a deterministic rule checks for.
 
     Prefers a word quoted in the rule text (``… "ryn" …``); falls back to the
-    dataset's first trigger word so a preset stays correct even if its text
-    was edited.
+    first trigger word of the dataset being reviewed. The shipped preset
+    quotes nothing on purpose: rules follow the *prompt preset*, so the same
+    rule must resolve each dataset's own trigger word.
     """
     match = _QUOTED.search(rule_text or "")
     if match:

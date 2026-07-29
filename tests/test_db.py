@@ -131,6 +131,90 @@ class TestQualityColumnMigration:
         assert count == 0
 
 
+class TestReviewRuleScopeMigration:
+    """Review rules move off datasets and onto prompt presets."""
+
+    def _legacy_database(self, db_file):
+        """Return a database whose review rules are still dataset-scoped."""
+        db.ensure_database(db_file)
+        with closing(db.connect(db_file)) as conn:
+            with conn:
+                conn.execute(
+                    "ALTER TABLE review_rule ADD COLUMN dataset_id INTEGER"
+                )
+                conn.execute("INSERT INTO dataset (name) VALUES ('a')")
+                conn.execute("INSERT INTO dataset (name) VALUES ('b')")
+                for dataset_id, text in (
+                    (1, "keep the trigger word"),
+                    (1, "no subjective words"),
+                    (2, "keep the trigger word"),  # same rule, other dataset
+                ):
+                    conn.execute(
+                        "INSERT INTO review_rule "
+                        "(dataset_id, text, kind) VALUES (?, ?, 'text')",
+                        (dataset_id, text),
+                    )
+                conn.execute(
+                    "INSERT INTO media (sha256, file_extension) "
+                    "VALUES ('a', 'png')"
+                )
+                conn.execute(
+                    "INSERT INTO caption_type (name, file_extension) "
+                    "VALUES ('txt', 'txt')"
+                )
+                conn.execute("INSERT INTO review_run (dataset_id) VALUES (1)")
+                # A finding produced by the *duplicate* rule (id 3).
+                conn.execute(
+                    "INSERT INTO review_finding "
+                    "(run_id, media_id, caption_type_id, rule_id) "
+                    "VALUES (1, 1, 1, 3)"
+                )
+        return db_file
+
+    def test_rules_merge_into_one_deduplicated_pool(self, db_file):
+        """Identical rules of different datasets collapse into one pool."""
+        self._legacy_database(db_file)
+        db.ensure_database(db_file)  # triggers the migration
+        with closing(db.connect(db_file)) as conn:
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(review_rule)")
+            }
+            rows = conn.execute(
+                "SELECT id, text, preset_title FROM review_rule ORDER BY id"
+            ).fetchall()
+        assert "dataset_id" not in columns
+        assert [(row["text"], row["preset_title"]) for row in rows] == [
+            ("keep the trigger word", ""),
+            ("no subjective words", ""),
+        ]
+
+    def test_findings_follow_the_surviving_rule(self, db_file):
+        """A finding of a dropped twin points at the rule that survived."""
+        self._legacy_database(db_file)
+        db.ensure_database(db_file)
+        with closing(db.connect(db_file)) as conn:
+            rule_id = conn.execute(
+                "SELECT rule_id FROM review_finding"
+            ).fetchone()["rule_id"]
+        assert rule_id == 1
+
+    def test_a_preset_inherits_the_pool_once(self, db_file, monkeypatch):
+        """The pool seeds a preset's rules the first time they are read."""
+        self._legacy_database(db_file)
+        db.ensure_database(db_file)
+        # pylint: disable=import-outside-toplevel
+        from src import storage
+
+        monkeypatch.setattr(db, "get_db_path", lambda: db_file)
+        rules = storage.review_rules("qwen3", "AI_Toolkit_Prompt")
+        assert [rule["text"] for rule in rules] == [
+            "keep the trigger word",
+            "no subjective words",
+        ]
+        assert len(storage.review_rules("qwen3", "AI_Toolkit_Prompt")) == 2
+
+
 class TestMemoryUri:
     """The database helpers accept shared-cache in-memory URIs.
 

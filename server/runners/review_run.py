@@ -15,6 +15,10 @@ model job never leaves weights resident). A ``judge_profile_id`` of None
 means "use whatever model is already loaded"; when nothing is loaded the
 model passes are skipped and only the deterministic pass runs.
 
+The rules applied are those of the *prompt preset* the captions were written
+with, not of the dataset: a rule states what the prompt asked for, so it
+follows the preset across every dataset that preset captions.
+
 The pure judging logic (prompt, JSON parsing, the anti-free-rewrite guard)
 lives in :mod:`src.caption_judge`; persistence and the merge rule in
 :mod:`src.sqlite_store.review_queue` (via :mod:`src.storage`).
@@ -32,11 +36,37 @@ def _split_rules(rules: list) -> tuple:
     return det, text, vision
 
 
-def _enabled_rules(dataset_ref, rule_ids) -> list:
-    """Return the dataset's enabled rules, optionally filtered to an id set."""
+def _rule_scope(params) -> tuple:
+    """Return the ``(model_type, preset_title)`` whose rules the run applies.
+
+    The request names the prompt preset the captions were written with. One
+    that leaves it out falls back to the preset the *active* captioner
+    profile remembers — the preset the Caption panel is sitting on.
+    """
+    # pylint: disable=import-outside-toplevel
+    from src import model_profiles
+
+    if params.model_type and params.preset_title:
+        return params.model_type, params.preset_title
+    profiles = model_profiles.list_profiles()
+    active = next(
+        (
+            profile
+            for profile in profiles["profiles"]
+            if profile["id"] == profiles["active_id"]
+        ),
+        None,
+    )
+    if active is None:
+        return "", ""
+    return active.get("type", ""), active.get("prompt", "")
+
+
+def _enabled_rules(model_type: str, preset_title: str, rule_ids) -> list:
+    """Return the preset's enabled rules, optionally filtered to an id set."""
     return [
         rule
-        for rule in storage.review_rules(dataset_ref)
+        for rule in storage.review_rules(model_type, preset_title)
         if rule["enabled"] and (rule_ids is None or rule["id"] in rule_ids)
     ]
 
@@ -185,7 +215,8 @@ def review_run_body(params):
         dataset_ref = params.dataset_id
         caption_type = params.caption_type
         seed = params.seed if params.seed is not None else -1
-        rules = _enabled_rules(dataset_ref, params.rule_ids)
+        model_type, preset_title = _rule_scope(params)
+        rules = _enabled_rules(model_type, preset_title, params.rule_ids)
         det_rules, text_rules, vision_rules = _split_rules(rules)
 
         keys = params.media_ids
@@ -193,7 +224,11 @@ def review_run_body(params):
             keys = [
                 int(item["key"]) for item in storage.list_media(dataset_ref)
             ]
-        targets = storage.review_targets(dataset_ref, caption_type, keys)
+        # Without a vision rule nothing in the run reads a pixel, so the
+        # files stay unresolved: no disk probe, no crop rendered.
+        targets = storage.review_targets(
+            dataset_ref, caption_type, keys, with_media=bool(vision_rules)
+        )
 
         if params.scope == "single" and len(keys) == 1:
             storage.reset_review_queue(dataset_ref, int(keys[0]))
@@ -288,7 +323,7 @@ def _run_model_pass(
         progress.warn("no judge model loaded — model rules skipped")
         return
     model_rules = text_rules + vision_rules
-    sampling = _judge_sampling(judge_profile_id)
+    sampling = _judge_sampling(judge_profile_id) if vision_rules else None
     try:
         _judge_targets(
             run_id,

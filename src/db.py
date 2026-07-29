@@ -406,15 +406,20 @@ CREATE TABLE IF NOT EXISTS dataset_triggerword (
 
 -- Rule-based caption review (see src.caption_judge). A judge model, chosen
 -- independently from the captioner, checks each caption against rules written
--- in plain language and scoped per dataset. ``kind`` selects the engine:
--- 'det' is deterministic (regex / substring, no model), 'text' a text-only
--- LLM pass, 'vlm' a vision judge. ``needs_image`` gates whether the image is
--- loaded for the rule. ``builtin`` marks a shipped preset. Rules are never
--- applied silently: they only ever produce ``review_finding`` rows.
+-- in plain language and scoped per *prompt preset*: rules describe what the
+-- prompt asks for, so they follow it across every dataset it captions
+-- (``model_type`` + ``preset_title`` are the preset's key in src.config).
+-- A row with an empty ``preset_title`` is the legacy pool a pre-preset
+-- database migrated to, copied onto a preset on first read, never listed.
+-- ``kind`` selects the engine: 'det' is deterministic (regex / substring, no
+-- model), 'text' a text-only LLM pass, 'vlm' a vision judge. ``needs_image``
+-- gates whether the image is loaded for the rule. ``builtin`` marks a shipped
+-- preset. Rules are never applied silently: they only ever produce
+-- ``review_finding`` rows.
 CREATE TABLE IF NOT EXISTS review_rule (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    dataset_id INTEGER NOT NULL
-        REFERENCES dataset (id) ON DELETE CASCADE,
+    model_type TEXT NOT NULL DEFAULT '',
+    preset_title TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('det', 'text', 'vlm')),
     needs_image INTEGER NOT NULL DEFAULT 0,
@@ -733,6 +738,38 @@ def _migrate_media_quality(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE media DROP COLUMN quality_metric")
 
 
+def _migrate_review_rule_scope(conn: sqlite3.Connection) -> None:
+    """Move review rules off datasets and onto prompt presets.
+
+    A rule describes what a *prompt* asks a caption to contain, so it now
+    belongs to the prompt preset rather than to one dataset. An older
+    database's rules are merged into a single deduplicated pool (rows whose
+    ``preset_title`` is empty), which :func:`src.storage.ensure_review_rules`
+    copies onto a preset the first time that preset's rules are read.
+
+    Deduplication keeps the oldest row of each identical rule and repoints
+    the findings of the dropped twins at it, so an existing queue still
+    resolves the rule that produced it.
+    """
+    if "dataset_id" not in _table_columns(conn, "review_rule"):
+        return
+    conn.execute(
+        "UPDATE review_finding SET rule_id = ("
+        "  SELECT MIN(twin.id) FROM review_rule twin"
+        "  JOIN review_rule mine ON mine.id = review_finding.rule_id"
+        "  WHERE twin.text = mine.text AND twin.kind = mine.kind"
+        "    AND twin.needs_image = mine.needs_image"
+        ") WHERE rule_id IS NOT NULL"
+    )
+    conn.execute(
+        "DELETE FROM review_rule WHERE id NOT IN ("
+        "  SELECT MIN(id) FROM review_rule"
+        "  GROUP BY text, kind, needs_image"
+        ")"
+    )
+    conn.execute("ALTER TABLE review_rule DROP COLUMN dataset_id")
+
+
 def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
     """Insert or update the single ``schema_version`` row."""
     row = conn.execute("SELECT version FROM schema_version").fetchone()
@@ -950,6 +987,13 @@ def ensure_database(db_path=None):
             # Per-metric quality scores now live in media_quality: backfill
             # from the old single-score columns, then drop them.
             _migrate_media_quality(conn)
+            # Review rules moved from the dataset to the prompt preset.
+            for column, definition in (
+                ("model_type", "model_type TEXT NOT NULL DEFAULT ''"),
+                ("preset_title", "preset_title TEXT NOT NULL DEFAULT ''"),
+            ):
+                _ensure_column(conn, "review_rule", column, definition)
+            _migrate_review_rule_scope(conn)
             _set_schema_version(conn, SCHEMA_VERSION)
     seed_default_tag_categories(target)
     seed_internal_library(target)

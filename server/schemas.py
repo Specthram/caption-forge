@@ -210,9 +210,10 @@ class GroundTargetBody(ReviewTargetBody):
 
 
 class ReviewRuleCreateBody(BaseModel):
-    """Body creating one custom review rule for a dataset."""
+    """Body creating one custom review rule for a prompt preset."""
 
-    dataset_id: int
+    model_type: str
+    preset_title: str
     text: str
     needs_image: bool = False
 
@@ -229,6 +230,10 @@ class ReviewRunBody(BaseModel):
 
     dataset_id: int
     caption_type: str
+    # The prompt preset holding the rules to apply (its key in src.config).
+    # Empty falls back to the preset the active model profile remembers.
+    model_type: str = ""
+    preset_title: str = ""
     media_ids: list[int] | None = None  # None = the whole dataset
     judge_profile_id: int | None = None  # None = use the loaded model
     scope: str = "all"  # all | selection | flagged | single

@@ -818,14 +818,19 @@ export function useLoadProfile() {
 }
 
 /**
- * Remember the prompt preset last used with a profile. Fire-and-forget (no
- * query invalidation): the panel tracks the live selection locally, this only
- * persists it so the profile reopens on the same preset next session.
+ * Remember the prompt preset last used with a profile.
+ *
+ * The Caption panel tracks the live selection locally, but the profile's
+ * remembered title is what everything else reads the active preset from —
+ * the Review rail scopes its rules to it — so the profiles cache is
+ * refreshed once the write lands.
  */
 export function useRememberPrompt() {
+  const client = useQueryClient();
   return useMutation({
     mutationFn: (vars: { id: number; title: string }) =>
       api.post(`/profiles/${vars.id}/prompt`, { title: vars.title }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["profiles"] }),
   });
 }
 
@@ -899,27 +904,30 @@ export function useIntegrityReview() {
 /** Drop every review cache a rule/finding change can affect. */
 function useReviewInvalidator() {
   const client = useQueryClient();
-  return (datasetId?: number) => {
+  return () => {
     client.invalidateQueries({ queryKey: ["review-findings"] });
     client.invalidateQueries({ queryKey: ["review-counts"] });
-    if (datasetId != null) {
-      client.invalidateQueries({ queryKey: ["review-rules", datasetId] });
-    }
+    client.invalidateQueries({ queryKey: ["review-rules"] });
     // Accepting a finding writes a new revision → the grids/panels are stale.
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
   };
 }
 
-/** A dataset's review rules (the builtin presets are seeded on first read). */
-export function useReviewRules(datasetId: number | null) {
+/**
+ * A prompt preset's review rules (the builtin presets are seeded on first
+ * read). Rules belong to the preset the captions were written with, so they
+ * follow it across every dataset it captions.
+ */
+export function useReviewRules(modelType: string, presetTitle: string) {
   return useQuery({
-    queryKey: ["review-rules", datasetId],
+    queryKey: ["review-rules", modelType, presetTitle],
     queryFn: () =>
       api.get<{ rules: ReviewRule[] }>("/review/rules", {
-        dataset_id: datasetId,
+        model_type: modelType,
+        preset_title: presetTitle,
       }),
-    enabled: datasetId != null,
+    enabled: !!modelType && !!presetTitle,
   });
 }
 
@@ -955,37 +963,32 @@ export function useCreateReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
     mutationFn: (vars: {
-      dataset_id: number;
+      model_type: string;
+      preset_title: string;
       text: string;
       needs_image: boolean;
     }) => api.post<{ rule: ReviewRule }>("/review/rules", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
 export function useUpdateReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
-    mutationFn: (vars: {
-      id: number;
-      dataset_id: number;
-      enabled?: boolean;
-      text?: string;
-    }) =>
+    mutationFn: (vars: { id: number; enabled?: boolean; text?: string }) =>
       api.patch<{ rule: ReviewRule }>(`/review/rules/${vars.id}`, {
         enabled: vars.enabled ?? null,
         text: vars.text ?? null,
       }),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
 export function useDeleteReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
-    mutationFn: (vars: { id: number; dataset_id: number }) =>
-      api.del(`/review/rules/${vars.id}`),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    mutationFn: (vars: { id: number }) => api.del(`/review/rules/${vars.id}`),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -995,6 +998,8 @@ export function useRunReview() {
     mutationFn: (vars: {
       dataset_id: number;
       caption_type: string;
+      model_type?: string;
+      preset_title?: string;
       media_ids: number[] | null;
       judge_profile_id: number | null;
       scope: string;
@@ -1038,7 +1043,7 @@ export function useRejectAll() {
   return useMutation({
     mutationFn: (vars: { dataset_id: number }) =>
       api.post<{ rejected: number }>("/review/findings/reject_all", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -1048,7 +1053,7 @@ export function useClearReviewHistory() {
   return useMutation({
     mutationFn: (vars: { dataset_id: number }) =>
       api.post<{ cleared: number }>("/review/findings/clear_history", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -1061,7 +1066,7 @@ export function useDecideBulk() {
         dataset_id: vars.dataset_id,
         rule_id: vars.rule_id ?? null,
       }),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 

@@ -44,18 +44,25 @@ def _dataset(store_db, tmp_path):
     return {"dataset_id": dataset_id, "key": key}
 
 
-def _det_rule(dataset_id):
-    """Return the seeded deterministic (trigger-word) rule of a dataset."""
-    rules = storage.review_rules(dataset_id)
+# The prompt preset every test scopes its rules to (the real key is
+# (model family, preset title) — see src.config.load_prompts).
+PRESET = ("qwen3", "AI_Toolkit_Prompt")
+
+
+def _det_rule():
+    """Return the seeded deterministic (trigger-word) rule of the preset."""
+    rules = storage.review_rules(*PRESET)
     return next(rule for rule in rules if rule["kind"] == "det")
 
 
 def _run_det(dataset_id, scope="all", media_ids=None):
     """Run a deterministic-only review synchronously; return findings count."""
-    det = _det_rule(dataset_id)
+    det = _det_rule()
     body = ReviewRunBody(
         dataset_id=dataset_id,
         caption_type="txt",
+        model_type=PRESET[0],
+        preset_title=PRESET[1],
         media_ids=media_ids,
         judge_profile_id=None,
         scope=scope,
@@ -68,27 +75,37 @@ class TestRules:
     """Rule presets and CRUD through the storage bridge."""
 
     def test_presets_seeded_once(self, dataset):
-        """First read seeds the builtin presets, embedding the trigger word."""
-        rules = storage.review_rules(dataset["dataset_id"])
+        """First read seeds the builtin presets on the prompt preset."""
+        # pylint: disable=unused-argument
+        rules = storage.review_rules(*PRESET)
         kinds = {rule["kind"] for rule in rules}
         assert kinds == {"det", "vlm"}
         det = next(rule for rule in rules if rule["kind"] == "det")
-        assert '"ryn"' in det["text"]
         assert det["builtin"] is True
+        assert det["preset_title"] == PRESET[1]
+
+    def test_another_preset_has_its_own_rules(self, dataset):
+        """Rules are scoped to one preset, not shared by the whole family."""
+        # pylint: disable=unused-argument
+        storage.create_review_rule(*PRESET, "no subjective words", False)
+        other = storage.review_rules(PRESET[0], "Tag-guided description")
+        assert all(rule["text"] != "no subjective words" for rule in other)
 
     def test_seed_is_idempotent(self, dataset):
         """Reading rules twice does not duplicate the presets."""
-        first = storage.review_rules(dataset["dataset_id"])
-        second = storage.review_rules(dataset["dataset_id"])
+        # pylint: disable=unused-argument
+        first = storage.review_rules(*PRESET)
+        second = storage.review_rules(*PRESET)
         assert len(first) == len(second)
 
     def test_create_custom_rule_kind_from_image(self, dataset):
         """A custom rule needing the image is a vision rule; else text."""
+        # pylint: disable=unused-argument
         text_rule = storage.create_review_rule(
-            dataset["dataset_id"], "no subjective words", needs_image=False
+            *PRESET, "no subjective words", False
         )
         vision_rule = storage.create_review_rule(
-            dataset["dataset_id"], "clothes match", needs_image=True
+            *PRESET, "clothes match", True
         )
         assert text_rule["kind"] == "text"
         assert vision_rule["kind"] == "vlm"
@@ -96,9 +113,8 @@ class TestRules:
 
     def test_toggle_and_delete(self, dataset):
         """A custom rule can be toggled off and deleted."""
-        rule = storage.create_review_rule(
-            dataset["dataset_id"], "x", needs_image=False
-        )
+        # pylint: disable=unused-argument
+        rule = storage.create_review_rule(*PRESET, "x", False)
         store.set_rule_enabled(rule["id"], False)
         assert store.get_rule(rule["id"])["enabled"] is False
         store.delete_rule(rule["id"])
@@ -370,11 +386,13 @@ def _clip_dataset(dataset, tmp_path):
 def _run_vision(dataset_id, media_ids):
     """Run a vision-only review synchronously through the job body."""
     rule = storage.create_review_rule(
-        dataset_id, "the caption must describe the motion.", True
+        *PRESET, "the caption must describe the motion.", True
     )
     body = ReviewRunBody(
         dataset_id=dataset_id,
         caption_type="txt",
+        model_type=PRESET[0],
+        preset_title=PRESET[1],
         media_ids=media_ids,
         judge_profile_id=None,
         scope="all",
@@ -446,3 +464,60 @@ class TestVisionPassOnVideo:
         _run_vision(dataset["dataset_id"], [int(dataset["key"])])
         assert judged["video"] == []
         assert len(judged["image"]) == 1
+
+
+class TestTextOnlyRunTouchesNoFile:
+    """A run with no vision rule never resolves a media's file."""
+
+    @pytest.fixture(name="resolved", autouse=True)
+    def _resolved(self, monkeypatch):
+        """Record every media whose file the run resolves."""
+        seen = []
+        original = storage.media_path
+
+        def _spy(dataset_ref, key):
+            seen.append(key)
+            return original(dataset_ref, key)
+
+        monkeypatch.setattr(storage, "media_path", _spy)
+        return seen
+
+    def test_det_run_resolves_nothing(self, dataset, resolved):
+        """The deterministic pass judges text alone — no path, no pixels."""
+        _run_det(dataset["dataset_id"])
+        assert resolved == []
+
+    def test_text_rule_resolves_nothing(self, dataset, resolved, monkeypatch):
+        """A text rule judged by the LLM stays off the disk too."""
+        # pylint: disable=unused-argument
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(
+            captioner, "generate_text", lambda prompt, seed=-1: _VERDICT
+        )
+        rule = storage.create_review_rule(*PRESET, "no motion words.", False)
+        body = ReviewRunBody(
+            dataset_id=dataset["dataset_id"],
+            caption_type="txt",
+            model_type=PRESET[0],
+            preset_title=PRESET[1],
+            media_ids=[int(dataset["key"])],
+            judge_profile_id=None,
+            scope="all",
+            rule_ids=[rule["id"]],
+        )
+        review_run_body(body)(_Progress())
+        assert resolved == []
+
+    def test_vision_run_resolves_the_file(
+        self, dataset, resolved, monkeypatch
+    ):
+        """A vision rule does resolve it — that pass needs the pixels."""
+        # pylint: disable=unused-argument
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(
+            captioner,
+            "generate_caption",
+            lambda path, prompt, temperature, seed, **kwargs: _VERDICT,
+        )
+        _run_vision(dataset["dataset_id"], [int(dataset["key"])])
+        assert resolved == [dataset["key"]]

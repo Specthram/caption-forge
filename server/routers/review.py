@@ -45,16 +45,16 @@ def integrity(body: ReviewTargetBody) -> dict:
 
 
 @router.get("/rules")
-def list_rules(dataset_id: int) -> dict:
-    """Return a dataset's review rules (seeding the builtin presets once)."""
-    return {"rules": storage.review_rules(dataset_id)}
+def list_rules(model_type: str, preset_title: str) -> dict:
+    """Return a prompt preset's rules (seeding the builtin presets once)."""
+    return {"rules": storage.review_rules(model_type, preset_title)}
 
 
 @router.post("/rules")
 def create_rule(body: ReviewRuleCreateBody) -> dict:
     """Add a custom rule; its kind is vision when it needs the image."""
     rule = storage.create_review_rule(
-        body.dataset_id, body.text, body.needs_image
+        body.model_type, body.preset_title, body.text, body.needs_image
     )
     return {"rule": rule}
 

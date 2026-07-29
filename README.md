@@ -37,7 +37,9 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   so a video-tuned model keeps its own settings.
 - **Rule-based review** — a **Review** sub-tab where a judge model (chosen
   independently from the captioner) checks each caption against plain-language
-  rules per dataset (deterministic, text-only, or vision). Vision rules read
+  rules attached to the **prompt preset** the captions were written with —
+  they state what that prompt asked for, so they follow it across every
+  dataset it captions (deterministic, text-only, or vision). Vision rules read
   images *and* videos — a clip is judged on frames sampled the way the judge
   profile reads one, a video alias inside its own in/out points. Every proposed
   fix is human-validated in a keyboard-driven wizard — nothing is applied
