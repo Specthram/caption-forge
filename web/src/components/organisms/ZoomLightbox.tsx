@@ -2,11 +2,124 @@
  * Full-screen zoom lightbox. Wheel zooms toward the cursor (factor 1.18,
  * clamp 0.4×–14×) with the transform ``translate(tx,ty) scale(s)`` about the
  * viewport centre; drag pans, and a drag over 3px suppresses click-to-close.
+ *
+ * A *video alias* streams its whole source file — a segment is virtual until
+ * the dataset is deployed — so the player is bounded to the alias instead:
+ * it starts on the in point, loops back there at the out point, and the frame
+ * is masked to the alias's rectangle. What plays is what the captioner reads
+ * and what the trainer will be given.
  */
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { colors, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
+import type { ZoomClip } from "../../store/uiStore";
+
+/**
+ * The zoomed video, bounded to its alias when there is one.
+ *
+ * The in/out points are enforced on the element itself (seek on load, seek
+ * back at the out point) rather than through a `#t=` media fragment: a
+ * fragment is applied once, so a single scrub past the out point would leave
+ * the player in the rest of the source for good.
+ *
+ * The rectangle is a CSS mask: the video is blown up by `100 / w` and pushed
+ * so the rectangle fills a window of the alias's own aspect ratio — the same
+ * pixels ffmpeg will cut at deploy, without decoding anything.
+ */
+function ClipPlayer({
+  src,
+  clip,
+  transform,
+}: {
+  src: string;
+  clip: ZoomClip | null;
+  transform: string;
+}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const start = clip?.range.start ?? 0;
+  const end = clip?.range.end ?? 0;
+
+  useEffect(() => {
+    const element = video.current;
+    if (!element || !clip) return;
+    const toStart = () => {
+      element.currentTime = start;
+    };
+    // Playback runs past the out point between two timeupdate frames, so the
+    // bound is enforced on the way out, not waited for exactly.
+    const bound = () => {
+      if (element.currentTime >= end || element.currentTime < start - 0.05) {
+        toStart();
+      }
+    };
+    toStart();
+    element.addEventListener("loadedmetadata", toStart);
+    element.addEventListener("timeupdate", bound);
+    return () => {
+      element.removeEventListener("loadedmetadata", toStart);
+      element.removeEventListener("timeupdate", bound);
+    };
+  }, [clip, start, end]);
+
+  const player = (
+    <video
+      ref={video}
+      src={src}
+      loop={!clip}
+      autoPlay
+      muted
+      controls
+      playsInline
+      draggable={false}
+      // Stop the backdrop mousedown from starting a pan when the user
+      // reaches for the scrubber / play controls.
+      onMouseDown={(event) => event.stopPropagation()}
+      style={
+        clip?.rect
+          ? {
+              position: "absolute",
+              width: `${(100 / clip.rect.w) * 100}%`,
+              height: `${(100 / clip.rect.h) * 100}%`,
+              left: `${(-clip.rect.x / clip.rect.w) * 100}%`,
+              top: `${(-clip.rect.y / clip.rect.h) * 100}%`,
+              userSelect: "none",
+            }
+          : {
+              maxWidth: "72vmin",
+              maxHeight: "72vmin",
+              transform,
+              transformOrigin: "center",
+              userSelect: "none",
+            }
+      }
+    />
+  );
+
+  if (!clip?.rect) return player;
+  // The alias's own pixel size when it is known (the rectangle's percentages
+  // alone would only give the right shape on a square source). The window is
+  // sized on its longest side, like the plain player's max-width/height pair
+  // — an aspect-ratio plus one clamp would square off a tall clip.
+  const ratio =
+    clip.width && clip.height
+      ? clip.width / clip.height
+      : clip.rect.w / clip.rect.h;
+  return (
+    <div
+      style={{
+        position: "relative",
+        overflow: "hidden",
+        width: ratio >= 1 ? "72vmin" : `calc(72vmin * ${ratio})`,
+        height: ratio >= 1 ? `calc(72vmin / ${ratio})` : "72vmin",
+        transform,
+        transformOrigin: "center",
+      }}
+    >
+      {player}
+    </div>
+  );
+}
 
 export function ZoomLightbox() {
   const zoom = useUiStore((state) => state.zoom);
@@ -68,24 +181,10 @@ export function ZoomLightbox() {
       }}
     >
       {zoom.isVideo ? (
-        <video
+        <ClipPlayer
           src={zoom.src}
-          loop
-          autoPlay
-          muted
-          controls
-          playsInline
-          draggable={false}
-          // Stop the backdrop mousedown from starting a pan when the user
-          // reaches for the scrubber / play controls.
-          onMouseDown={(event) => event.stopPropagation()}
-          style={{
-            maxWidth: "72vmin",
-            maxHeight: "72vmin",
-            transform: `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`,
-            transformOrigin: "center",
-            userSelect: "none",
-          }}
+          clip={zoom.clip}
+          transform={`translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`}
         />
       ) : (
         <img

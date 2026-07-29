@@ -21,6 +21,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
   ClipInfo,
+  ClipRange,
   CropRatio,
   CropRect,
   ViewId,
@@ -28,11 +29,25 @@ import type {
 } from "../api/types";
 import type { SelectedTag } from "../components/molecules/TagFilter";
 
+/**
+ * The segment a zoomed *video alias* actually is: its in/out points and its
+ * rectangle. The file behind `src` is the whole source video, so without
+ * this the lightbox would play footage the alias does not contain.
+ */
+export interface ZoomClip {
+  range: ClipRange;
+  rect: CropRect | null;
+  /** The alias's own pixel size — the rectangle cut out of the source. */
+  width: number | null;
+  height: number | null;
+}
+
 interface ZoomState {
   open: boolean;
   src: string | null;
   name: string;
   isVideo: boolean;
+  clip: ZoomClip | null;
   scale: number;
   tx: number;
   ty: number;
@@ -275,7 +290,12 @@ interface UiState {
     edit?: { id: number; clip: ClipInfo },
   ) => void;
   closeVideoAlias: () => void;
-  openZoom: (src: string, name: string, isVideo?: boolean) => void;
+  openZoom: (
+    src: string,
+    name: string,
+    isVideo?: boolean,
+    clip?: ZoomClip | null,
+  ) => void;
   closeZoom: () => void;
   setZoom: (partial: Partial<ZoomState>) => void;
   openCompare: (
@@ -299,6 +319,7 @@ const CLOSED_ZOOM: ZoomState = {
   src: null,
   name: "",
   isVideo: false,
+  clip: null,
   scale: 1,
   tx: 0,
   ty: 0,
@@ -508,8 +529,8 @@ export const useUiStore = create<UiState>()(
           },
         }),
       closeVideoAlias: () => set({ videoAlias: CLOSED_VIDEO_ALIAS }),
-      openZoom: (src, name, isVideo = false) =>
-        set({ zoom: { ...CLOSED_ZOOM, open: true, src, name, isVideo } }),
+      openZoom: (src, name, isVideo = false, clip = null) =>
+        set({ zoom: { ...CLOSED_ZOOM, open: true, src, name, isVideo, clip } }),
       closeZoom: () => set({ zoom: CLOSED_ZOOM }),
       setZoom: (partial) =>
         set((state) => ({ zoom: { ...state.zoom, ...partial } })),

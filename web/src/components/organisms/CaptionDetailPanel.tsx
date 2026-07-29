@@ -144,7 +144,23 @@ export function CaptionDetailPanel() {
           <img
             src={data.thumb}
             alt={data.name}
-            onClick={() => openZoom(data.file, data.name, data.is_video)}
+            onClick={() =>
+              openZoom(
+                data.file,
+                data.name,
+                data.is_video,
+                // A video alias streams its source: hand the segment over so
+                // the player shows the alias, not the whole take.
+                data.clip
+                  ? {
+                      range: data.clip.range,
+                      rect: data.clip.rect,
+                      width: data.clip.width,
+                      height: data.clip.height,
+                    }
+                  : null,
+              )
+            }
             style={{
               width: "100%",
               borderRadius: 8,
