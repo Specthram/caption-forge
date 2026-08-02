@@ -17,6 +17,7 @@ import {
   useSetRepeats,
 } from "../../api/hooks";
 import { colors, deployColor, font } from "../../design/tokens";
+import { zoomClip } from "../../lib/clipFrames";
 import { highlightAll } from "../../lib/captionSnippet";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
@@ -145,20 +146,13 @@ export function CaptionDetailPanel() {
             src={data.thumb}
             alt={data.name}
             onClick={() =>
+              // A video alias streams its source: hand the segment over so
+              // the player shows the alias, not the whole take.
               openZoom(
                 data.file,
                 data.name,
                 data.is_video,
-                // A video alias streams its source: hand the segment over so
-                // the player shows the alias, not the whole take.
-                data.clip
-                  ? {
-                      range: data.clip.range,
-                      rect: data.clip.rect,
-                      width: data.clip.width,
-                      height: data.clip.height,
-                    }
-                  : null,
+                zoomClip(data.clip),
               )
             }
             style={{

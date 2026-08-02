@@ -9,6 +9,7 @@ import { TagFilter } from "../components/molecules/TagFilter";
 import type { SelectedTag } from "../components/molecules/TagFilter";
 import { LibraryMediaCard } from "../components/molecules/LibraryMediaCard";
 import { GridSortControl } from "../components/molecules/GridSortControl";
+import { zoomClip } from "../lib/clipFrames";
 import { LIBRARY_SORT_OPTIONS } from "../lib/gridSorts";
 import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
 import { WD14Panel } from "../components/organisms/WD14Panel";
@@ -206,7 +207,12 @@ export function MediaView() {
                 focused={focusKey === card.key}
                 onFocus={() => setFocusKey(card.key)}
                 onZoom={() =>
-                  openZoom(`/api/media/${card.key}/file`, card.name, card.is_video)
+                  openZoom(
+                    `/api/media/${card.key}/file`,
+                    card.name,
+                    card.is_video,
+                    zoomClip(card.clip),
+                  )
                 }
                 onToggleFav={() => toggleFav.mutate(card.key)}
               />
