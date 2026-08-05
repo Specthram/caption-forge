@@ -1391,6 +1391,8 @@ export interface WatermarkPrefs {
   max_res: number;
   res_side: WatermarkResSide;
   dilate_px: number;
+  steps: number;
+  guidance: number;
   tag_cleanup: boolean;
   tags_to_remove: string[];
   compare_mode: "slider" | "hover" | "zone";
@@ -1409,6 +1411,12 @@ export interface WatermarkConfig {
   flux_repo: string | null;
   flux_label: string;
   encoder_repo: string;
+}
+
+/** Residency of the FLUX.2 klein pipeline (it survives its own jobs). */
+export interface WatermarkEngine {
+  loaded: boolean;
+  label: string | null;
 }
 
 export interface WatermarkInventory {

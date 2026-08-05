@@ -117,6 +117,32 @@ def update_watermark_config(prefs: dict) -> dict:
     return {"prefs": settings.set_watermark_prefs(prefs)}
 
 
+@router.get("/engine")
+def watermark_engine() -> dict:
+    """Return whether the klein pipeline is resident, and under what label.
+
+    The Lab leaves it loaded between jobs, so the sidebar shows it next to the
+    VLM with its own eject button.
+    """
+    return {"loaded": flux.is_loaded(), "label": flux.loaded_label()}
+
+
+@router.post("/engine/unload")
+def unload_watermark_engine() -> dict:
+    """Free the resident klein pipeline (the sidebar's eject button).
+
+    Refused while a watermark job runs: the worker holds the pipeline for the
+    zones it has left, and pulling it mid-run would fail the job.
+    """
+    running = manager.running_job()
+    if running is not None and running.type == "watermark":
+        raise HTTPException(
+            status_code=409, detail="a watermark job is running"
+        )
+    flux.unload_model()
+    return {"loaded": flux.is_loaded(), "label": flux.loaded_label()}
+
+
 # --- Inventory --------------------------------------------------------------
 
 
@@ -286,11 +312,13 @@ def regenerate_zone(zone_id: int, body: WatermarkRegenBody) -> dict:
 
 @router.patch("/{zone_id}")
 def edit_zone(zone_id: int, body: WatermarkZoneBody) -> dict:
-    """Move a zone's box (auto-regen), set its prompt, or revert its patch.
+    """Move a zone's box, set its prompt, or revert its patch.
 
-    A moved box queues a regeneration. A ``prompt`` persists the per-zone edit
-    instruction. A ``detected`` status reverts the patch (watermark visible
-    again).
+    Nothing here runs FLUX: a moved box is only persisted, so placing and
+    adjusting a zone stays free and the user decides when to spend a
+    generation (``POST /{zone_id}/regenerate``). A ``prompt`` persists the
+    per-zone edit instruction. A ``detected`` status reverts the patch
+    (watermark visible again).
     """
     zone = store.get_zone(zone_id)
     if zone is None:
@@ -298,7 +326,14 @@ def edit_zone(zone_id: int, body: WatermarkZoneBody) -> dict:
     media_id = zone["media_id"]
     if body.box is not None:
         store.update_zone_box(zone_id, body.box.model_dump())
-        return _patch_zone(zone_id, body.prompt)
+        # The stored PNG covers the old rectangle, so it is dropped rather
+        # than left to composite over the wrong pixels; the zone returns to
+        # ``detected`` and waits for an explicit generation.
+        if zone["status"] != store.STATUS_DETECTED:
+            watermark.remove_patch(zone_id)
+        if body.prompt is not None:
+            store.set_zone_prompt(zone_id, body.prompt)
+        return {"media": _media_payload(media_id)}
     if body.prompt is not None:
         store.set_zone_prompt(zone_id, body.prompt)
         return {"media": _media_payload(media_id)}

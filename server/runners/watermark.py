@@ -6,6 +6,13 @@ FLUX.2 klein over already-detected zones; *scan & patch* chains the two behind
 one model load at a time (the house rule — the detector unloads before FLUX
 loads). A *flatten* bakes a media's patches into its source file. Any resident
 VLM is freed first, as in the grounding runner, so a scan never shares VRAM.
+
+The klein pipeline is the one exception to "every model job unloads in a
+``finally``": it stays resident when the job ends, because a review session
+patches one zone at a time and reloading a 9B transformer between two clicks
+costs far more than the edit itself. It shows in the sidebar with its own
+eject button, and the job manager frees it before running any job that is not
+a watermark job — so "one worker, one GPU" still holds.
 """
 
 from server.jobs import Progress
@@ -120,10 +127,7 @@ def _edit(progress: Progress, prefs, zones_by_media, tags) -> int:
         total=total, done=0, sub=f"loading FLUX.2 {flux.model_label(prefs)}…"
     )
     flux.load_model(prefs)
-    try:
-        return _edit_all(progress, prefs, zones_by_media, tags)
-    finally:
-        flux.unload_model()
+    return _edit_all(progress, prefs, zones_by_media, tags)
 
 
 def _edit_all(progress, prefs, zones_by_media, tags) -> int:
@@ -238,10 +242,7 @@ def _patch_media_ids(progress: Progress, prefs, media_ids, tags) -> dict:
     )
     _free_vlm(progress)
     flux.load_model(prefs)
-    try:
-        patched = _edit_all(progress, prefs, zones_by_media, tags)
-    finally:
-        flux.unload_model()
+    patched = _edit_all(progress, prefs, zones_by_media, tags)
     return {"media": len(zones_by_media), "patched": patched}
 
 
@@ -252,11 +253,9 @@ def patch_zone_body(zone_id: int, prefs, prompt, seed, tags):
         progress(
             total=1, done=0, sub=f"loading FLUX.2 {flux.model_label(prefs)}…"
         )
+        _free_vlm(progress)
         flux.load_model(prefs)
-        try:
-            _patch_one(zone_id, prefs, prompt, seed, tags)
-        finally:
-            flux.unload_model()
+        _patch_one(zone_id, prefs, prompt, seed, tags)
         progress(done=1, sub="patched")
         return {"zone_id": zone_id}
 

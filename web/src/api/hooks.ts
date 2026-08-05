@@ -82,6 +82,7 @@ import type {
   VideoConfig,
   WatermarkBox,
   WatermarkConfig,
+  WatermarkEngine,
   WatermarkInventory,
   WatermarkMedia,
   WatermarkPrefs,
@@ -2471,6 +2472,28 @@ export function useWatermarkConfig() {
   return useQuery({
     queryKey: ["watermark-config"],
     queryFn: () => api.get<WatermarkConfig>("/watermarks/config"),
+  });
+}
+
+/**
+ * Residency of the klein pipeline — polled like the VLM status, since the Lab
+ * leaves it loaded between jobs and the sidebar offers to eject it.
+ */
+export function useWatermarkEngine() {
+  return useQuery({
+    queryKey: ["watermark-engine"],
+    queryFn: () => api.get<WatermarkEngine>("/watermarks/engine"),
+    refetchInterval: 4000,
+  });
+}
+
+export function useUnloadWatermarkEngine() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.post<WatermarkEngine>("/watermarks/engine/unload", {}),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["watermark-engine"] }),
   });
 }
 

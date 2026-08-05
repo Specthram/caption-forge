@@ -21,7 +21,12 @@ from src import deploy, settings, watermark_flux, wm_compose
 from src import sqlite_store as store
 from src import storage, watermark
 from src import watermark_detect as detect
+from server.jobs import Job, manager
 from server.runners import watermark as wm_runner
+
+# Captured before the autouse fixture stubs it out: the residency tests need
+# the genuine unload to observe the module state actually clearing.
+_REAL_UNLOAD = watermark_flux.unload_model
 
 
 class _Progress:
@@ -224,6 +229,33 @@ class TestReviewActions:
         assert media["status"] == "patched"
         assert media["zones"][0]["prompt"] == "erase the signature"
 
+    def test_moving_a_box_never_generates(self, client):
+        """A box move only persists geometry — no FLUX job is queued."""
+        test_client, scenario = client
+        media_id = scenario["media_id"]
+        wm_runner.scan_body([media_id])(_Progress())
+        zone_id = store.list_zones(media_id)[0]["id"]
+        moved = test_client.patch(
+            f"/api/watermarks/{zone_id}",
+            json={"box": {"x": 0.5, "y": 0.5, "w": 0.2, "h": 0.2}},
+        )
+        assert "job_id" not in moved.json()
+        assert moved.json()["media"]["status"] == "detected"
+        assert store.get_zone(zone_id)["box"]["x"] == pytest.approx(0.5)
+
+    def test_moving_a_patched_box_drops_the_stale_patch(self, client):
+        """The old PNG covers the old rectangle, so a move reverts the zone."""
+        test_client, scenario = client
+        media_id = scenario["media_id"]
+        wm_runner.scan_and_patch_body([media_id])(_Progress())
+        zone_id = store.list_zones(media_id)[0]["id"]
+        moved = test_client.patch(
+            f"/api/watermarks/{zone_id}",
+            json={"box": {"x": 0.3, "y": 0.3, "w": 0.2, "h": 0.2}},
+        )
+        assert moved.json()["media"]["status"] == "detected"
+        assert store.get_zone(zone_id)["status"] == "detected"
+
     def test_dismiss_makes_media_clean_again(self, client):
         """Dismiss deletes every zone; the media leaves the inventory."""
         test_client, scenario = client
@@ -254,6 +286,51 @@ class TestReviewActions:
         ]
         got = test_client.get("/api/watermarks/config").json()
         assert got["prefs"]["owlv2_queries"] == ["logo", "signature"]
+
+
+class TestEngineResidency:
+    """The klein pipeline outlives its job and is ejected by hand."""
+
+    def test_engine_reports_and_unloads(self, client, monkeypatch):
+        """The route mirrors the module state and the eject clears it."""
+        test_client, _ = client
+        monkeypatch.setattr(watermark_flux, "unload_model", _REAL_UNLOAD)
+        assert test_client.get("/api/watermarks/engine").json() == {
+            "loaded": False,
+            "label": None,
+        }
+        monkeypatch.setattr(watermark_flux, "_pipe", object())
+        monkeypatch.setattr(watermark_flux, "_pipe_label", "klein 4B")
+        assert test_client.get("/api/watermarks/engine").json() == {
+            "loaded": True,
+            "label": "klein 4B",
+        }
+        unloaded = test_client.post("/api/watermarks/engine/unload")
+        assert unloaded.json()["loaded"] is False
+        assert watermark_flux.is_loaded() is False
+
+    def test_unload_refused_while_a_watermark_job_runs(
+        self, client, monkeypatch
+    ):
+        """Pulling the pipeline mid-run would fail the job, so it is a 409."""
+        test_client, _ = client
+        monkeypatch.setattr(watermark_flux, "_pipe", object())
+        running = Job(id="x", type="watermark", name="patch")
+        running.state = "running"
+        monkeypatch.setattr(manager, "running_job", lambda: running)
+        assert test_client.post(
+            "/api/watermarks/engine/unload"
+        ).status_code == (409)
+        assert watermark_flux.is_loaded() is True
+
+    def test_any_other_job_frees_the_pipeline_first(self, monkeypatch):
+        """The single worker hands the VRAM back before an unrelated job."""
+        monkeypatch.setattr(watermark_flux, "unload_model", _REAL_UNLOAD)
+        monkeypatch.setattr(watermark_flux, "_pipe", object())
+        manager._free_resident_flux(Job(id="a", type="watermark", name="p"))
+        assert watermark_flux.is_loaded() is True
+        manager._free_resident_flux(Job(id="b", type="caption", name="g"))
+        assert watermark_flux.is_loaded() is False
 
 
 class TestFlatten:

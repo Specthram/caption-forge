@@ -250,6 +250,13 @@ class JobManager:
         )
         return [j.snapshot() for j in jobs]
 
+    def running_job(self) -> Job | None:
+        """Return the job the single worker is executing, or ``None``."""
+        for job in self._registry.values():
+            if job.state == "running":
+                return job
+        return None
+
     def clear_finished(self) -> None:
         """Drop finished jobs from the registry (jobs-drawer action)."""
         for job_id, job in list(self._registry.items()):
@@ -306,8 +313,27 @@ class JobManager:
             await self._execute(job, body)
             self._queue.task_done()
 
+    @staticmethod
+    def _free_resident_flux(job: Job) -> None:
+        """Unload the klein pipeline before any non-watermark job.
+
+        The Watermark Lab deliberately leaves its pipeline resident between
+        jobs (a review session patches zone by zone), so this is where "one
+        worker, one GPU" is enforced: the next job of any other kind gets the
+        VRAM back before it loads a thing.
+        """
+        if job.type == "watermark":
+            return
+        # pylint: disable=import-outside-toplevel
+        from src import watermark_flux
+
+        if watermark_flux.is_loaded():
+            logger.info("freeing FLUX.2 klein before job %s", job.type)
+            watermark_flux.unload_model()
+
     async def _execute(self, job: Job, body: JobBody) -> None:
         """Run one job body in a thread, recording its terminal state."""
+        self._free_resident_flux(job)
         job.state = "running"
         job.started_at = time.time()
         job.updated_at = job.started_at

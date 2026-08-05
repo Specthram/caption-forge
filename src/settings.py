@@ -701,7 +701,14 @@ DEFAULT_WATERMARK_PREFS = {
     "prompt": "remove any watermark, logo or brand",
     "max_res": 1024,
     "res_side": "long",
-    "dilate_px": 8,
+    "dilate_px": 48,
+    # Denoising steps and guidance for the klein edit. The KV quick-edit
+    # variant is distilled to ~4 steps; the plain klein pipeline needs a full
+    # schedule (its own reference example runs 50 / 4.0), and running it at 4
+    # steps returns a crop barely different from the input — the reason both
+    # are exposed instead of hard-coded.
+    "steps": 28,
+    "guidance": 4.0,
     "tag_cleanup": True,
     "tags_to_remove": list(DEFAULT_WATERMARK_TAGS),
     "compare_mode": "slider",
@@ -713,9 +720,11 @@ DEFAULT_WATERMARK_PREFS = {
 _WM_INT_BOUNDS = {
     "owlv2_confidence": (5, 90),
     "confidence_min": (10, 95),
-    "dilate_px": (0, 32),
+    "dilate_px": (0, 256),
     "max_res": (512, 1536),
+    "steps": (1, 50),
 }
+_WM_FLOAT_BOUNDS = {"guidance": (1.0, 10.0)}
 _WM_MODELS = ("9b", "4b")
 _WM_PRECISIONS = ("std", "fp8", "nvfp4")
 _WM_SOURCES = ("hf", "local")
@@ -770,6 +779,11 @@ def get_watermark_prefs() -> dict:
     for key, (low, high) in _WM_INT_BOUNDS.items():
         try:
             prefs[key] = max(low, min(high, int(prefs[key])))
+        except (TypeError, ValueError):
+            prefs[key] = DEFAULT_WATERMARK_PREFS[key]
+    for key, (low, high) in _WM_FLOAT_BOUNDS.items():
+        try:
+            prefs[key] = max(low, min(high, round(float(prefs[key]), 2)))
         except (TypeError, ValueError):
             prefs[key] = DEFAULT_WATERMARK_PREFS[key]
     _clean_choice(prefs, "detector", _WM_DETECTORS)

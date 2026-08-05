@@ -23,6 +23,7 @@ import {
   useEditZone,
   useFlattenMedia,
   useJobResult,
+  useModelStatus,
   usePatchMedia,
   useRegenerateZone,
   useRevertMedia,
@@ -83,6 +84,93 @@ const VIOLET_BTN = {
 /** Ask the queue to stop a running job at its next checkpoint. */
 function stopJob(jobId: string): void {
   api.post(`/jobs/${jobId}/stop`).catch(() => {});
+}
+
+/**
+ * Ask before a Lab job takes the GPU from a resident captioning model.
+ *
+ * Every Lab job frees the VLM server-side before loading its own weights, so
+ * the real question is whether the user is willing to lose it — asked once per
+ * action instead of happening silently behind a progress bar. Returns a
+ * `guard` wrapping the action and the modal to render.
+ */
+function useVramConfirm() {
+  const status = useModelStatus();
+  const [pending, setPending] = useState<{ run: () => void } | null>(null);
+  const name = status.data?.name ?? "the loaded model";
+  const guard = (run: () => void) => {
+    if (status.data?.loaded) setPending({ run });
+    else run();
+  };
+  const modal = pending ? (
+    <ConfirmUnloadModal
+      name={name}
+      onCancel={() => setPending(null)}
+      onConfirm={() => {
+        const { run } = pending;
+        setPending(null);
+        run();
+      }}
+    />
+  ) : null;
+  return { guard, modal };
+}
+
+/** The "a model is already loaded" prompt raised before a Lab job. */
+function ConfirmUnloadModal({
+  name,
+  onCancel,
+  onConfirm,
+}: {
+  name: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div
+      onClick={onCancel}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(10,11,14,0.8)",
+        zIndex: 95,
+        display: "grid",
+        placeItems: "center",
+      }}
+    >
+      <div
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: 420,
+          maxWidth: "90vw",
+          background: colors.panel,
+          border: `1px solid ${colors.borderHover}`,
+          borderRadius: radii.card,
+          boxShadow: shadow.modal,
+          padding: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ fontWeight: 700, fontSize: 13 }}>
+          A model is already loaded
+        </div>
+        <div style={{ fontSize: 12, color: colors.textSecondary }}>
+          <span style={{ fontFamily: font.mono }}>{name}</span> holds the GPU.
+          Running this needs it back — the model will be unloaded first.
+        </div>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+          <Button onClick={onCancel} style={{ background: colors.raised }}>
+            Cancel
+          </Button>
+          <Button onClick={onConfirm} style={VIOLET_BTN}>
+            ⏏ Unload it and continue
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Watch a submitted job to completion, firing `onDone` once. */
@@ -622,7 +710,7 @@ function fluxSummary(prefs: WatermarkPrefs): string {
   const label = `klein ${prefs.model === "9b" ? "9B" : "4B"}${
     kv ? " KV" : ""
   } ${prefs.precision}`;
-  return `${label} · “${prefs.prompt}” · crops ≤ ${prefs.max_res} px · mask +${prefs.dilate_px} px`;
+  return `${label} · ${prefs.steps} steps · cfg ${prefs.guidance} · “${prefs.prompt}” · crops @ ${prefs.max_res} px · context +${prefs.dilate_px} px`;
 }
 
 // -- Editing (FLUX.2 klein) rail section -------------------------------------
@@ -632,14 +720,15 @@ function kvUsable(prefs: WatermarkPrefs): boolean {
   return prefs.model === "9b" && prefs.precision !== "nvfp4";
 }
 
-/** A rough "~{vram} GB · ~{sec}s / patch" hint by model/precision/KV. */
+/** A rough "~{vram} GB · ~{sec}s / patch" hint by model/precision/steps. */
 function fluxEstimate(prefs: WatermarkPrefs): string {
   const vram =
     prefs.model === "9b"
       ? { std: 22, fp8: 13, nvfp4: 9 }[prefs.precision]
       : { std: 11, fp8: 7, nvfp4: 5 }[prefs.precision];
-  const base = prefs.model === "9b" ? 7 : 4;
-  const secs = kvUsable(prefs) && prefs.kv ? Math.round(base * 0.5) : base;
+  // Seconds per step at 1024 px, scaled by the schedule actually configured.
+  const perStep = prefs.model === "9b" ? 0.9 : 0.5;
+  const secs = Math.max(1, Math.round(perStep * prefs.steps));
   const quick = kvUsable(prefs) && prefs.kv ? " · quick image edit" : "";
   return `~${vram} GB VRAM · ~${secs}s / patch 1024px${quick}`;
 }
@@ -684,7 +773,16 @@ function EditingSection({
       />
       <Check
         checked={kvUsable(prefs) && prefs.kv}
-        onChange={(value) => patch({ kv: value })}
+        // The KV body is step-distilled (4 steps, no guidance); the plain
+        // pipeline needs a full schedule. Toggling swaps both so the engine is
+        // never left running a schedule its weights were not made for.
+        onChange={(value) =>
+          patch(
+            value
+              ? { kv: true, steps: 4, guidance: 1 }
+              : { kv: false, steps: 28, guidance: 4 },
+          )
+        }
         label={
           kvUsable(prefs)
             ? "KV variant — quick image edit (ideal for watermarks)"
@@ -770,10 +868,36 @@ function EditingSection({
         </>
       )}
 
+      <div style={{ fontSize: 11, color: colors.textMuted, marginTop: 2 }}>
+        Steps · {prefs.steps}
+      </div>
+      <Slider
+        min={1}
+        max={50}
+        step={1}
+        value={prefs.steps}
+        onChange={(value) => patch({ steps: value })}
+      />
+      <div style={{ fontSize: 11, color: colors.textMuted }}>
+        Guidance · {prefs.guidance}
+      </div>
+      <Slider
+        min={1}
+        max={10}
+        step={0.5}
+        value={prefs.guidance}
+        onChange={(value) => patch({ guidance: value })}
+      />
+      <MonoNote>
+        {kvUsable(prefs) && prefs.kv
+          ? "KV is distilled: 4 steps, guidance 1 — more only costs time."
+          : "Plain klein needs a full schedule; under ~20 steps the crop comes back barely edited."}
+      </MonoNote>
+
       <MonoNote color={colors.textMuted}>{fluxEstimate(prefs)}</MonoNote>
 
       <div style={{ fontSize: 10.5, color: colors.textMuted, marginTop: 2 }}>
-        Edit instruction
+        Edit instruction — the default for every zone
       </div>
       <input
         value={prefs.prompt}
@@ -781,9 +905,12 @@ function EditingSection({
         placeholder="remove any watermark, logo or brand"
         style={inputStyle}
       />
+      <MonoNote>
+        Any zone can override it with its own instruction in the review panel.
+      </MonoNote>
 
       <div style={{ fontSize: 11, color: colors.textMuted }}>
-        Max res · {prefs.max_res} px
+        Crop res · {prefs.max_res} px
       </div>
       <Slider
         min={512}
@@ -803,8 +930,9 @@ function EditingSection({
         ]}
       />
       <MonoNote>
-        The detection box is cropped and sent to FLUX (ratio kept — 1536×1536
-        hard limit); only the box itself is pasted back as a patch.
+        The zone is cropped and sent to FLUX at this resolution — scaled *up*
+        when the zone is small, since a 200 px crop comes back untouched (ratio
+        kept, 1536 px / 1 MP hard limit); only the zone itself is pasted back.
       </MonoNote>
 
       <div style={{ fontSize: 11, color: colors.textMuted }}>
@@ -812,14 +940,16 @@ function EditingSection({
       </div>
       <Slider
         min={0}
-        max={32}
-        step={2}
+        max={256}
+        step={8}
         value={prefs.dilate_px}
         onChange={(value) => patch({ dilate_px: value })}
       />
       <MonoNote>
-        Extra pixels sent around the box so FLUX sees clean background — never
-        pasted back, so only the watermark's rectangle is ever replaced.
+        Extra pixels sent around the zone so FLUX sees what surrounds it —
+        never pasted back, so only the zone's rectangle is ever replaced. Raise
+        it for instructions that need context (removing a person, adding an
+        object); a bare watermark needs little.
       </MonoNote>
       {picker && (
         <FilePickerModal
@@ -883,6 +1013,7 @@ function Inventory({
   const patch = useWatermarkPatch();
   const dismiss = useDismissSelection();
   const revert = useRevertSelection();
+  const vram = useVramConfirm();
 
   const filterKey = `${include.map((t) => t.id).join(",")}|${exclude
     .map((t) => t.id)
@@ -941,12 +1072,14 @@ function Inventory({
     !!jobId;
 
   const runJob = (hook: typeof scan) =>
-    hook.mutate(selectionBody(), {
-      onSuccess: (data) => {
-        onJob(data.job_id);
-        clearSelection();
-      },
-    });
+    vram.guard(() =>
+      hook.mutate(selectionBody(), {
+        onSuccess: (data) => {
+          onJob(data.job_id);
+          clearSelection();
+        },
+      }),
+    );
 
   // Selection interactions (anchor set by plain/ctrl click and checkbox;
   // shift extends from the anchor across the current page's sort order).
@@ -1172,6 +1305,7 @@ function Inventory({
           </span>
         </div>
       )}
+      {vram.modal}
     </div>
   );
 }
@@ -1477,6 +1611,9 @@ function ReviewPanel({
   onClose: () => void;
 }) {
   const media = useWatermarkMedia(mediaKey);
+  const labConfig = useWatermarkConfig();
+  const defaultPrompt =
+    labConfig.data?.prefs.prompt ?? "remove any watermark, logo or brand";
   const [mode, setMode] = useState(defaultMode);
   const [activeZone, setActiveZone] = useState<number | null>(null);
   const [placer, setPlacer] = useState(false);
@@ -1491,6 +1628,7 @@ function ReviewPanel({
   const revert = useRevertMedia();
   const patchMedia = usePatchMedia();
   const flatten = useFlattenMedia();
+  const vram = useVramConfirm();
 
   useJobWatcher(jobId, () => {
     setJobId(null);
@@ -1546,18 +1684,21 @@ function ReviewPanel({
       { onSuccess: (res) => handlePatchResponse(res) },
     );
 
+  // Drawing a zone never spends a generation: the box is only created and
+  // selected, so the instruction can still be written (and the rectangle
+  // adjusted) before Generate is pressed.
   const createZone = (box: WatermarkBox) =>
     addZone.mutate(
       { mediaId: Number(mediaKey), box },
-      {
-        onSuccess: (res) => {
-          setActiveZone(res.zone_id);
-          regenerate.mutate(
-            { zoneId: res.zone_id },
-            { onSuccess: (r) => handlePatchResponse(r) },
-          );
-        },
-      },
+      { onSuccess: (res) => setActiveZone(res.zone_id) },
+    );
+
+  const generateZone = (zoneId: number) =>
+    vram.guard(() =>
+      regenerate.mutate(
+        { zoneId, prompt: zonePrompt },
+        { onSuccess: (res) => handlePatchResponse(res) },
+      ),
     );
 
   const badge = flattened ? "flattened" : data?.status;
@@ -1694,7 +1835,7 @@ function ReviewPanel({
               disabled={busy}
               onClick={() => setPlacer(true)}
             >
-              ＋ Add manual zone
+              ＋ Draw a zone — free edit
             </Button>
           )}
           {anyDetected && (
@@ -1703,35 +1844,20 @@ function ReviewPanel({
               style={VIOLET_BTN}
               disabled={busy}
               onClick={() =>
-                patchMedia.mutate(Number(mediaKey), {
-                  onSuccess: (res) => setJobId(res.job_id),
-                })
+                vram.guard(() =>
+                  patchMedia.mutate(Number(mediaKey), {
+                    onSuccess: (res) => setJobId(res.job_id),
+                  }),
+                )
               }
             >
               ◪ Patch this media — every detected zone
             </Button>
           )}
-          {allPatched && (
-            <Button
-              block
-              style={VIOLET_BTN}
-              disabled={busy || flattened}
-              onClick={() =>
-                zone &&
-                regenerate.mutate(
-                  { zoneId: zone.id },
-                  { onSuccess: (res) => handlePatchResponse(res) },
-                )
-              }
-            >
-              ↻ Re-patch — new seed
-            </Button>
-          )}
-
           {zone && (
             <>
               <div style={{ fontSize: 10.5, color: colors.textMuted }}>
-                Instruction — this zone
+                Instruction — this zone (overrides the rail)
               </div>
               <input
                 value={zonePrompt}
@@ -1741,9 +1867,23 @@ function ReviewPanel({
                     edit.mutate({ zoneId: zone.id, prompt: zonePrompt });
                   }
                 }}
-                placeholder="remove any watermark, logo or brand"
+                placeholder={defaultPrompt}
                 style={inputStyle}
               />
+              <div style={{ fontSize: 10, color: colors.textFaint }}>
+                Any edit instruction, not only watermarks — “remove the person
+                on the left”, “put a banana in her hand”. Empty = the rail's.
+              </div>
+              <Button
+                block
+                style={VIOLET_BTN}
+                disabled={busy || flattened}
+                onClick={() => generateZone(zone.id)}
+              >
+                {zone.status === "detected"
+                  ? "▶ Generate this zone"
+                  : "↻ Re-generate this zone — new seed"}
+              </Button>
               <Button
                 block
                 disabled={busy}
@@ -1826,7 +1966,9 @@ function ReviewPanel({
         >
           The patch is a PNG stored in the project, composited over the original
           at display time and on every deploy. The source file is never
-          modified unless you flatten it.
+          modified unless you flatten it. A zone is just a rectangle plus an
+          instruction, so it erases a watermark, a person or an object — or
+          adds one.
         </div>
       </div>
       {placer && (
@@ -1835,6 +1977,10 @@ function ReviewPanel({
           zones={zones}
           activeZone={activeZone}
           busy={busy}
+          prompt={zonePrompt}
+          defaultPrompt={defaultPrompt}
+          onPrompt={setZonePrompt}
+          onGenerate={generateZone}
           onSelectZone={setActiveZone}
           onMoveZone={moveZone}
           onCreate={createZone}
@@ -1849,6 +1995,7 @@ function ReviewPanel({
           onClose={() => setZoom(false)}
         />
       )}
+      {vram.modal}
     </div>
   );
 }
@@ -2355,7 +2502,8 @@ function ZoneEditor({
         {busy && <BusyVeil />}
       </div>
       <div style={{ fontSize: 10, color: colors.textFaint, marginTop: 4 }}>
-        Click a zone, drag / resize — auto-regenerates on release.
+        Click a zone, drag / resize — nothing is generated until you press
+        Generate below.
       </div>
     </div>
   );
@@ -2368,6 +2516,10 @@ function ZonePlacerModal({
   zones,
   activeZone,
   busy,
+  prompt,
+  defaultPrompt,
+  onPrompt,
+  onGenerate,
   onSelectZone,
   onMoveZone,
   onCreate,
@@ -2377,6 +2529,10 @@ function ZonePlacerModal({
   zones: WatermarkZone[];
   activeZone: number | null;
   busy: boolean;
+  prompt: string;
+  defaultPrompt: string;
+  onPrompt: (value: string) => void;
+  onGenerate: (id: number) => void;
   onSelectZone: (id: number) => void;
   onMoveZone: (id: number, box: WatermarkBox) => void;
   onCreate: (box: WatermarkBox) => void;
@@ -2494,9 +2650,23 @@ function ZonePlacerModal({
       >
         <span style={{ color: colors.watermark }}>◪ Zone placement</span>
         <span style={{ color: colors.textMuted }}>
-          drag on empty canvas = create · move / resize a zone ·
-          auto-regenerates on release
+          drag on empty canvas = create · move / resize a zone · nothing runs
+          until you press Generate
         </span>
+        <input
+          value={prompt}
+          onChange={(event) => onPrompt(event.target.value)}
+          placeholder={defaultPrompt}
+          title="Instruction for the selected zone — any edit, not only watermarks"
+          style={{ ...inputStyle, width: 300 }}
+        />
+        <Button
+          disabled={busy || activeZone == null}
+          style={VIOLET_BTN}
+          onClick={() => activeZone != null && onGenerate(activeZone)}
+        >
+          ▶ Generate zone
+        </Button>
         <Button onClick={onClose} style={{ background: colors.raised }}>
           ✓ Done
         </Button>

@@ -16,6 +16,8 @@ import {
   useNavCounts,
   useProfiles,
   useUnloadModel,
+  useUnloadWatermarkEngine,
+  useWatermarkEngine,
 } from "../../api/hooks";
 import type { ViewId } from "../../api/types";
 import { colors, font } from "../../design/tokens";
@@ -84,6 +86,63 @@ function EjectButton({
   );
 }
 
+/** One resident-model line: dot, name, mono detail and its eject button. */
+function ModelRow({
+  loaded,
+  title,
+  detail,
+  dotColor,
+  busy,
+  onEject,
+}: {
+  loaded: boolean;
+  title: string;
+  detail: string;
+  dotColor: string;
+  busy: boolean;
+  onEject: () => void;
+}) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        marginBottom: 10,
+      }}
+      title={loaded ? detail : ""}
+    >
+      <Dot color={loaded ? dotColor : colors.textFaint} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div
+          style={{
+            fontSize: 11.5,
+            color: colors.textSecondary,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {title}
+        </div>
+        <div
+          style={{
+            fontFamily: font.mono,
+            fontSize: 9,
+            color: colors.textFaint,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {detail}
+        </div>
+      </div>
+      {loaded && <EjectButton busy={busy} onClick={onEject} />}
+    </div>
+  );
+}
+
 /** Abbreviate a total the way the rail's 10px mono column can hold it. */
 function short(value: number | undefined): string | undefined {
   if (value == null) return undefined;
@@ -102,6 +161,9 @@ export function Sidebar() {
   const profiles = useProfiles();
   const running = useRunningCount();
   const unloadModel = useUnloadModel();
+  const engine = useWatermarkEngine();
+  const unloadEngine = useUnloadWatermarkEngine();
+  const fluxLoaded = engine.data?.loaded ?? false;
 
   // The loaded model shown as its profile (name + weights file); a model
   // loaded outside profiles falls back to the loader's filename.
@@ -196,50 +258,32 @@ export function Sidebar() {
       <div style={{ flex: 1 }} />
 
       <div style={{ padding: 12, borderTop: `1px solid ${colors.border}` }}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            marginBottom: 10,
-          }}
-          title={loaded ? loadedFile : ""}
-        >
-          <Dot color={loaded ? colors.ok : colors.textFaint} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 11.5,
-                color: colors.textSecondary,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {loaded
-                ? (loadedProfile?.name ?? status.data?.name ?? "Model loaded")
-                : "No model loaded"}
-            </div>
-            <div
-              style={{
-                fontFamily: font.mono,
-                fontSize: 9,
-                color: colors.textFaint,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {loaded ? `${loadedFile} · loaded` : "unloaded — memory purged"}
-            </div>
-          </div>
-          {loaded && (
-            <EjectButton
-              busy={unloadModel.isPending}
-              onClick={() => unloadModel.mutate()}
-            />
-          )}
-        </div>
+        <ModelRow
+          loaded={loaded}
+          dotColor={colors.ok}
+          title={
+            loaded
+              ? (loadedProfile?.name ?? status.data?.name ?? "Model loaded")
+              : "No model loaded"
+          }
+          detail={
+            loaded ? `${loadedFile} · loaded` : "unloaded — memory purged"
+          }
+          busy={unloadModel.isPending}
+          onEject={() => unloadModel.mutate()}
+        />
+        {/* The Lab's klein pipeline stays resident between patches, so it gets
+            its own line rather than hiding behind the VLM's. */}
+        {fluxLoaded && (
+          <ModelRow
+            loaded
+            dotColor={colors.watermark}
+            title={`◪ FLUX.2 ${engine.data?.label ?? "klein"}`}
+            detail="watermark engine · loaded"
+            busy={unloadEngine.isPending}
+            onEject={() => unloadEngine.mutate()}
+          />
+        )}
         <button
           onClick={() => toggleJobs()}
           style={{
