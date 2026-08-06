@@ -248,3 +248,94 @@ class TestMediaTagScore:
         assert stored["text"] == "blue"
         assert stored["scores"]["siglip2"]["scored_text"] == "blue"
         assert stored["scores"]["siglip2"]["score"] == 60.0
+
+
+def _scored_media(tmp_path, dataset_id, name, caption_type, score):
+    """Add one captioned media to a dataset; score it when asked.
+
+    ``score`` is the number every encoder family gets (the sort ranks on
+    their mean), or ``None`` to leave the caption unscored.
+    """
+    image = tmp_path / name
+    image.write_bytes(name.encode())
+    media_id, _ = store.ingest_file(str(image))
+    store.add_media_to_dataset(dataset_id, media_id)
+    key = str(media_id)
+    storage.write_caption(dataset_id, key, caption_type, f"caption {name}")
+    if score is not None:
+        revision = storage.effective_revision_id(dataset_id, key, caption_type)
+        store.upsert_caption_score(revision, "clip", "openai/x", score)
+    return media_id
+
+
+class TestCaptionScoreSort:
+    """The Caption grid's caption-score ranking (worst-/best-first)."""
+
+    def _page(self, dataset_id, sort, caption_type="txt"):
+        """Return the ids of one whole page under a caption-score sort."""
+        return [
+            item["id"]
+            for item in store.media_in_dataset_page(
+                dataset_id, 0, 10, sort=sort, caption_type=caption_type
+            )
+        ]
+
+    def test_desc_ranks_best_first_unscored_last(self, store_db, tmp_path):
+        """Highest mean first; a never-scored caption sorts to the bottom."""
+        dataset_id = store.create_dataset("d")
+        low = _scored_media(tmp_path, dataset_id, "a.png", "txt", 20.0)
+        high = _scored_media(tmp_path, dataset_id, "b.png", "txt", 90.0)
+        unscored = _scored_media(tmp_path, dataset_id, "c.png", "txt", None)
+        ids = self._page(dataset_id, store.SORT_CAPTION_SCORE_DESC)
+        assert ids == [high, low, unscored]
+
+    def test_asc_ranks_worst_first_unscored_still_last(
+        self, store_db, tmp_path
+    ):
+        """Ascending puts the worst caption first, unscored still last."""
+        dataset_id = store.create_dataset("d")
+        low = _scored_media(tmp_path, dataset_id, "a.png", "txt", 20.0)
+        high = _scored_media(tmp_path, dataset_id, "b.png", "txt", 90.0)
+        unscored = _scored_media(tmp_path, dataset_id, "c.png", "txt", None)
+        ids = self._page(dataset_id, store.SORT_CAPTION_SCORE_ASC)
+        assert ids == [low, high, unscored]
+
+    def test_ranks_the_asked_caption_type_only(self, store_db, tmp_path):
+        """A score on another type does not rank the media on this one."""
+        dataset_id = store.create_dataset("d")
+        other = _scored_media(tmp_path, dataset_id, "a.png", "booru", 90.0)
+        scored = _scored_media(tmp_path, dataset_id, "b.png", "txt", 10.0)
+        ids = self._page(dataset_id, store.SORT_CAPTION_SCORE_DESC)
+        # The .booru score is invisible here, so its media ranks unscored.
+        assert ids == [scored, other]
+
+    def test_ranks_the_revision_the_dataset_shows(self, store_db, tmp_path):
+        """A pinned dataset revision ranks on *its* score, not the head's."""
+        dataset_id = store.create_dataset("d")
+        pinned = _scored_media(tmp_path, dataset_id, "a.png", "txt", 10.0)
+        rival = _scored_media(tmp_path, dataset_id, "b.png", "txt", 50.0)
+        # Branch a dataset-scoped revision and score it above the rival: the
+        # head keeps its 10, the dataset now shows the 90.
+        key = str(pinned)
+        storage.write_caption(
+            dataset_id, key, "txt", "pinned", scope="dataset"
+        )
+        revision = storage.effective_revision_id(dataset_id, key, "txt")
+        store.upsert_caption_score(revision, "clip", "openai/x", 90.0)
+        ids = self._page(dataset_id, store.SORT_CAPTION_SCORE_DESC)
+        assert ids == [pinned, rival]
+
+    def test_without_a_caption_type_falls_back_to_the_default_order(
+        self, store_db, tmp_path
+    ):
+        """No caption type: the sort has no meaning, file-name order wins."""
+        dataset_id = store.create_dataset("d")
+        first = _scored_media(tmp_path, dataset_id, "a.png", "txt", 10.0)
+        second = _scored_media(tmp_path, dataset_id, "b.png", "txt", 90.0)
+        ids = [
+            item["id"]
+            for item in store.media_in_dataset_page(
+                dataset_id, 0, 10, sort=store.SORT_CAPTION_SCORE_DESC
+            )
+        ]
+        assert ids == [first, second]

@@ -140,6 +140,11 @@ def grid(
         quality_metric_selected=quality_metric,
         media_id_filter=media_filter,
         sort=datasets_router.GRID_SORTS.get(sort),
+        # Only the caption-score sorts read it: the virtual tags type has no
+        # caption revision to score, so it ranks by the default order.
+        caption_type=(
+            None if caption_type == storage.TAGS_TYPE else caption_type
+        ),
     )
     keys = [item["key"] for item in page]
     captions = storage.read_captions_bulk(dataset_id, keys, caption_type)

@@ -57,6 +57,14 @@ SORT_DIMENSION_ASC = "dimension_asc"
 # *both* directions rather than interleaving with the videos.
 SORT_DURATION_DESC = "duration_desc"
 SORT_DURATION_ASC = "duration_asc"
+# "caption_score" ranks by the reference-free score of the caption a *dataset*
+# shows for the selected caption type (see src.caption_score), so it only
+# means anything on a dataset-scoped listing — the ordering itself lives in
+# :func:`src.sqlite_store.datasets._dataset_media_order`, which has the
+# dataset and the caption type to resolve the scored revision. A media with no
+# scored caption sorts last in both directions.
+SORT_CAPTION_SCORE_DESC = "caption_score_desc"
+SORT_CAPTION_SCORE_ASC = "caption_score_asc"
 
 # The non-quality sorts need no join and take no parameters.
 _STATIC_ORDER_BY = {

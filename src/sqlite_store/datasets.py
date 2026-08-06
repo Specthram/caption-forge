@@ -10,6 +10,8 @@ from contextlib import closing
 
 from src import db
 from src.sqlite_store.base import (
+    SORT_CAPTION_SCORE_ASC,
+    SORT_CAPTION_SCORE_DESC,
     SORT_DURATION_ASC,
     SORT_DURATION_DESC,
     _media_type_sql,
@@ -285,20 +287,64 @@ _ENTRY_DURATION_ORDER = {
 }
 
 
-def _dataset_media_order(sort, quality_metric_selected=None):
+# Ranking key of the caption-score sorts: a media's mean reference-free score
+# (see src.caption_score) over the revision this *dataset* effectively shows
+# for the caption type — the pinned one, else the caption's head, the same
+# resolution as :func:`src.sqlite_store.captions.effective_revision_id`. The
+# aggregate is a joined sub-select rather than a correlated subquery so its
+# two binds sit with the other join parameters, ahead of the WHERE clause.
+_CAPTION_SCORE_JOIN = (
+    " LEFT JOIN ("
+    "SELECT c.media_id AS media_id, AVG(cs.score) AS score "
+    "FROM caption c "
+    "JOIN caption_type ct ON ct.id = c.caption_type_id AND ct.name = ? "
+    "LEFT JOIN dataset_caption dc "
+    "ON dc.caption_id = c.id AND dc.dataset_id = ? "
+    "JOIN caption_score cs ON cs.revision_id = COALESCE("
+    "CASE WHEN dc.mode = 'pinned' THEN dc.revision_id END, "
+    "c.head_revision_id) "
+    "GROUP BY c.media_id"
+    ") cscore ON cscore.media_id = m.id"
+)
+# A media whose caption was never scored ranks last in both directions, like
+# the quality and duration sorts.
+_CAPTION_SCORE_ORDER = {
+    SORT_CAPTION_SCORE_DESC: (
+        " ORDER BY (cscore.score IS NULL), cscore.score DESC, m.id DESC"
+    ),
+    SORT_CAPTION_SCORE_ASC: (
+        " ORDER BY (cscore.score IS NULL), cscore.score ASC, m.id DESC"
+    ),
+}
+
+
+def _dataset_media_order(
+    sort, quality_metric_selected=None, dataset_id=None, caption_type=None
+):
     """Return ``(join_sql, order_sql, params)`` for a dataset grid sort.
 
     ``sort`` is ``None`` (or an unknown key) for the grid's own default —
     file-name order, each alias right after the media it frames (see
     :data:`_DATASET_MEDIA_ORDER`). The duration sorts rank on the *entry*
-    duration (:data:`_ENTRY_DURATION_SQL`); every other ``SORT_*`` constant
-    reuses the shared clauses of :func:`src.sqlite_store.base._sort_order_by`,
-    whose quality variant carries a join and one bind parameter.
+    duration (:data:`_ENTRY_DURATION_SQL`); the caption-score sorts join
+    :data:`_CAPTION_SCORE_JOIN`, which needs the dataset and the caption type
+    to resolve the scored revision (without them the sort has no meaning and
+    falls back to the default order); every other ``SORT_*`` constant reuses
+    the shared clauses of :func:`src.sqlite_store.base._sort_order_by`, whose
+    quality variant carries a join and one bind parameter.
     """
     if sort is None:
         return "", _DATASET_MEDIA_ORDER, []
     if sort in _ENTRY_DURATION_ORDER:
         return "", _ENTRY_DURATION_ORDER[sort], []
+    if sort in _CAPTION_SCORE_ORDER:
+        if dataset_id is None or not caption_type:
+            return "", _DATASET_MEDIA_ORDER, []
+        return (
+            _CAPTION_SCORE_JOIN,
+            _CAPTION_SCORE_ORDER[sort],
+            [caption_type, dataset_id],
+        )
     join, order, params = _sort_order_by(sort, quality_metric_selected)
     return join, f" ORDER BY {order}", params
 
@@ -390,6 +436,7 @@ def media_in_dataset_page(  # pylint: disable=too-many-arguments
     media_id_filter=None,
     media_type=None,
     sort=None,
+    caption_type=None,
 ) -> list:
     """Return one page of a dataset's media as dicts (file-name order).
 
@@ -405,14 +452,19 @@ def media_in_dataset_page(  # pylint: disable=too-many-arguments
     ``sort`` is one of the ``SORT_*`` constants, or None for the grid's own
     file-name order (see :func:`_dataset_media_order`) — the ranking runs in
     SQL because the grid pages in the database, so a page must already be
-    the right slice of the *whole* dataset.
+    the right slice of the *whole* dataset. ``caption_type`` is only read by
+    the caption-score sorts, which rank on the score of the caption of that
+    type this dataset shows.
     """
     if media_id_filter is not None and not media_id_filter:
         return []
     filter_sql, filter_params = _media_id_filter_sql(media_id_filter)
     type_sql, type_params = _media_type_sql(media_type)
     join, order, sort_params = _dataset_media_order(
-        sort, quality_metric_selected
+        sort,
+        quality_metric_selected,
+        dataset_id=dataset_id,
+        caption_type=caption_type,
     )
     query = (
         _DATASET_MEDIA_HEAD

@@ -54,6 +54,50 @@ class TestCreateCrop:
         assert store.create_crop(media_id, dict(RECT)) == first
         assert len(store.list_crops(media_id)) == 1
 
+    def test_a_crop_starts_with_a_copy_of_its_parent_tags(self, crop_ref):
+        """The crop is tagged like its parent, then diverges on its own."""
+        _, media_id = crop_ref
+        category_id = store.get_or_create_uncategorized_category()
+        red = store.get_or_create_tag("red", category_id)
+        sky = store.get_or_create_tag("sky", category_id)
+        store.add_tag_to_media(media_id, red)
+        store.add_tag_to_media(media_id, sky)
+
+        crop_id = store.create_crop(media_id, RECT)
+        assert sorted(store.media_tag_names(crop_id)) == ["red", "sky"]
+
+        # Editing the crop's list leaves the parent's alone, and vice versa.
+        store.remove_tag_from_media(crop_id, sky)
+        assert store.media_tag_names(crop_id) == ["red"]
+        assert sorted(store.media_tag_names(media_id)) == ["red", "sky"]
+
+    def test_reusing_a_rectangle_keeps_the_crop_own_tags(self, crop_ref):
+        """A second identical crop returns the row as edited, not re-seeded."""
+        _, media_id = crop_ref
+        category_id = store.get_or_create_uncategorized_category()
+        red = store.get_or_create_tag("red", category_id)
+        store.add_tag_to_media(media_id, red)
+        crop_id = store.create_crop(media_id, RECT)
+        store.remove_tag_from_media(crop_id, red)
+
+        assert store.create_crop(media_id, dict(RECT)) == crop_id
+        assert store.media_tag_names(crop_id) == []
+
+    def test_re_framing_a_crop_keeps_its_tags(self, crop_ref):
+        """Moving the rectangle re-hashes the row but never re-tags it."""
+        _, media_id = crop_ref
+        category_id = store.get_or_create_uncategorized_category()
+        store.add_tag_to_media(
+            media_id, store.get_or_create_tag("red", category_id)
+        )
+        crop_id = store.create_crop(media_id, RECT)
+        store.add_tag_to_media(
+            crop_id, store.get_or_create_tag("close-up", category_id)
+        )
+
+        store.update_crop(crop_id, {"x": 5, "y": 5, "w": 30, "h": 30})
+        assert sorted(store.media_tag_names(crop_id)) == ["close-up", "red"]
+
     def test_a_crop_cannot_be_cropped_again(self, crop_ref):
         """Crops do not nest: the rectangle is always of a real image."""
         _, media_id = crop_ref
@@ -256,6 +300,20 @@ class TestDeleteCrop:
 
         assert store.delete_crop(crop_id)["restored"] == []
         assert store.media_ids_in_dataset(dataset_id) == {media_id}
+
+    def test_the_crop_tags_go_with_it(self, crop_ref):
+        """The copies are the crop's own, so they die with the row."""
+        _, media_id = crop_ref
+        category_id = store.get_or_create_uncategorized_category()
+        red = store.get_or_create_tag("red", category_id)
+        store.add_tag_to_media(media_id, red)
+        crop_id = store.create_crop(media_id, RECT)
+        assert store.media_tag_names(crop_id) == ["red"]
+
+        store.delete_crop(crop_id)
+        assert store.media_tag_names(crop_id) == []
+        # The parent keeps its own.
+        assert store.media_tag_names(media_id) == ["red"]
 
     def test_the_cached_png_is_removed(self, crop_ref):
         """No orphan pixels are left behind on disk."""

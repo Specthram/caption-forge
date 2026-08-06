@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useDatasetMediaCounts,
   useDatasets,
@@ -27,6 +28,7 @@ import {
   useReplaceAll,
   useReplacePreview,
   useSavePrompt,
+  useScoreDataset,
   useUndeploy,
   useUpdateDataset,
 } from "../../api/hooks";
@@ -118,6 +120,7 @@ export function CaptionLeftPanel() {
   // The `profile:remembered preset` pair the prompts were last synced from.
   const syncedRef = useRef<string | null>(null);
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  const [scoreJobId, setScoreJobId] = useState<string | null>(null);
   const [replaceWith, setReplaceWith] = useState("");
   const replacePreview = useReplacePreview(
     datasetId,
@@ -126,6 +129,8 @@ export function CaptionLeftPanel() {
     ignoreCase,
   );
   const replaceAll = useReplaceAll();
+  const scoreDataset = useScoreDataset();
+  const client = useQueryClient();
   // Editing the search clears the previous "Replaced N" result line.
   const editSearch = (apply: () => void) => {
     if (replaceAll.isSuccess) {
@@ -170,6 +175,28 @@ export function CaptionLeftPanel() {
   const reviewJob = useJobsStore((state) =>
     reviewJobId ? state.jobs[reviewJobId] : undefined,
   );
+  // A dataset-wide caption scoring, from here or from the Datasets report —
+  // the button reflects whichever is running, and its end refreshes the grid
+  // (the caption-score sorts rank on what it just wrote).
+  const scoreJob = jobs.find(
+    (job) =>
+      job.type === "caption-score" &&
+      (job.state === "queued" || job.state === "running"),
+  );
+  const scoreDone = useJobsStore((state) =>
+    scoreJobId ? state.jobs[scoreJobId]?.state : undefined,
+  );
+  useEffect(() => {
+    if (!scoreJobId || scoreDone === "queued" || scoreDone === "running") {
+      return;
+    }
+    if (scoreDone) {
+      client.invalidateQueries({ queryKey: ["caption-grid"] });
+      client.invalidateQueries({ queryKey: ["media-detail"] });
+      client.invalidateQueries({ queryKey: ["caption-score-report"] });
+      setScoreJobId(null);
+    }
+  }, [scoreJobId, scoreDone, client]);
 
   // A generate-with-review job just finished → jump the user to the Review
   // sub-tab where the pending findings are waiting.
@@ -579,6 +606,52 @@ export function CaptionLeftPanel() {
             Ground after generation
           </label>
         )}
+      </Section>
+
+      <Section title="Caption score">
+        <Button
+          block
+          disabled={datasetId == null || tagsType || !!scoreJob ||
+            scoreDataset.isPending}
+          title={
+            tagsType
+              ? "Tags are scored from the Media tab, not here"
+              : "Score every caption of this dataset with the three encoders"
+          }
+          onClick={() => {
+            if (datasetId == null) return;
+            scoreDataset.mutate(
+              { dataset_id: datasetId, caption_type: captionType },
+              { onSuccess: (result) => setScoreJobId(result.job_id) },
+            );
+          }}
+        >
+          {scoreJob ? scoreJob.sub || "Scoring…" : "◎ Score all captions"}
+        </Button>
+        {scoreJob && (
+          <Button
+            variant="danger"
+            block
+            style={{ marginTop: 6 }}
+            onClick={() =>
+              api.post(`/jobs/${scoreJob.id}/stop`).catch(() => {})
+            }
+          >
+            ■ Stop scoring
+          </Button>
+        )}
+        <div
+          style={{
+            marginTop: 6,
+            fontSize: 10,
+            color: colors.textFaint,
+            lineHeight: 1.5,
+          }}
+        >
+          Reference-free, no LLM: every image caption of the current type is
+          rated 0-100 by SigLIP2, CLIP and BLIP. Rank the grid on the result
+          with the “caption score” sorts. Videos are skipped.
+        </div>
       </Section>
 
       <Section title="Search & replace">

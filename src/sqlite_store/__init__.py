@@ -39,6 +39,8 @@ from src.sqlite_store.base import (
     SORT_DIMENSION_ASC,
     SORT_DURATION_DESC,
     SORT_DURATION_ASC,
+    SORT_CAPTION_SCORE_DESC,
+    SORT_CAPTION_SCORE_ASC,
 )
 
 from src.sqlite_store.datasets import (
@@ -290,6 +292,7 @@ from src.sqlite_store.crops import (
     is_alias,
     is_crop,
     get_crop,
+    copy_media_tags,
     all_crop_shas,
     list_crops,
     create_crop,
@@ -616,6 +619,8 @@ __all__ = [
     "MEDIA_TYPE_ANY",
     "MEDIA_TYPE_IMAGE",
     "MEDIA_TYPE_VIDEO",
+    "SORT_CAPTION_SCORE_ASC",
+    "SORT_CAPTION_SCORE_DESC",
     "SORT_DATE_DESC",
     "SORT_DIMENSION_ASC",
     "SORT_DIMENSION_DESC",

@@ -45,7 +45,9 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   fix is human-validated in a keyboard-driven wizard — nothing is applied
   silently.
 - **Tagging** — WD14 auto-tagger, colored tags in categories, and
-  folder→tag mapping rules on import. you can import tags.
+  folder→tag mapping rules on import. you can import tags. A crop starts with
+  a copy of its parent's tags and owns them from then on — edit them for that
+  framing only; they are deleted with the crop.
 - **Media & dataset browsing** — filter either grid by type (all / images /
   videos), link a media to any dataset straight from its detail panel with a
   quick-filter list, and toggle a media's 👁 to exclude it from deploy (greyed

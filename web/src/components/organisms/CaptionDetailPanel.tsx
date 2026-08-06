@@ -18,12 +18,12 @@ import {
 } from "../../api/hooks";
 import { colors, deployColor, font } from "../../design/tokens";
 import { zoomClip } from "../../lib/clipFrames";
-import { highlightAll } from "../../lib/captionSnippet";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobsStore } from "../../store/jobsStore";
 import { Button, Dot, IconButton, Label } from "../atoms";
 import { QualityBadge, RepeatsStepper, TagChip } from "../molecules";
+import { HighlightedTextarea } from "../molecules/HighlightedTextarea";
 import { TagPicker } from "../molecules/TagPicker";
 import { CaptionGroundingCard } from "./GroundingCard";
 import { CaptionScoreCard } from "./CaptionScoreCard";
@@ -126,11 +126,11 @@ export function CaptionDetailPanel() {
 
   const dirty = draft !== data.caption;
   const isTags = captionType === "tags";
-  // While a live search is on, highlight its matches in the editor so the
-  // term is easy to spot; the runs recompute from the draft, so editing the
-  // match away drops the highlight on its own.
-  const highlightSegments =
-    !isTags && search ? highlightAll(draft, search, searchIgnoreCase) : null;
+  // While a live search is on, the editor highlights its matches so the term
+  // is easy to spot. The marks are painted behind the text the user types in,
+  // so the caption stays editable, and they recompute from the draft — edit
+  // the term away and the highlight goes with it.
+  const highlightTerm = isTags ? "" : search;
 
   const target = {
     key: data.key,
@@ -313,62 +313,13 @@ export function CaptionDetailPanel() {
                 ))}
               </select>
             )}
-            {highlightSegments?.some((seg) => seg.hit) && (
-              <div
-                title="Search match in this caption"
-                style={{
-                  marginBottom: 8,
-                  padding: 8,
-                  borderRadius: 6,
-                  border: `1px solid ${colors.borderControl}`,
-                  background: colors.raised,
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  fontFamily: font.sans,
-                  color: colors.textSecondary,
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  maxHeight: 140,
-                  overflowY: "auto",
-                }}
-              >
-                {highlightSegments.map((seg, index) =>
-                  seg.hit ? (
-                    <mark
-                      key={index}
-                      style={{
-                        background: colors.warn,
-                        color: colors.onAccent,
-                        borderRadius: 2,
-                        padding: "0 1px",
-                      }}
-                    >
-                      {seg.text}
-                    </mark>
-                  ) : (
-                    <span key={index}>{seg.text}</span>
-                  ),
-                )}
-              </div>
-            )}
-            <textarea
-              ref={editorRef}
+            <HighlightedTextarea
+              textareaRef={editorRef}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={setDraft}
+              term={highlightTerm}
+              ignoreCase={searchIgnoreCase}
               rows={6}
-              style={{
-                width: "100%",
-                padding: 8,
-                borderRadius: 6,
-                border: `1px solid ${colors.borderControl}`,
-                boxSizing: "border-box",
-                background: colors.input,
-                color: colors.text,
-                fontSize: 12,
-                lineHeight: 1.45,
-                resize: "vertical",
-                fontFamily: font.sans,
-              }}
             />
             <div
               style={{

@@ -29,6 +29,9 @@ router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 # order (each alias right after the media it frames) and maps to None; the
 # duration sorts rank a video alias on its *segment* length, not on the
 # mother video's (see src.sqlite_store.datasets._dataset_media_order).
+# The caption-score sorts only rank a listing that knows which caption type
+# it shows — the Caption tab's grid passes one; elsewhere they fall back to
+# the default order (see src.sqlite_store.datasets._dataset_media_order).
 GRID_SORTS = {
     "default": None,
     "quality_desc": store.SORT_QUALITY_DESC,
@@ -37,6 +40,8 @@ GRID_SORTS = {
     "dimension_asc": store.SORT_DIMENSION_ASC,
     "duration_desc": store.SORT_DURATION_DESC,
     "duration_asc": store.SORT_DURATION_ASC,
+    "caption_score_desc": store.SORT_CAPTION_SCORE_DESC,
+    "caption_score_asc": store.SORT_CAPTION_SCORE_ASC,
 }
 
 # The composer's corpus, memoised across the requests of one modal session

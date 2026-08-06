@@ -179,6 +179,7 @@ def list_media_page(  # pylint: disable=too-many-arguments
     quality_metric_selected=None,
     media_id_filter=None,
     sort=None,
+    caption_type=None,
 ) -> list[dict]:
     """Return one page of a dataset's media as gallery dicts.
 
@@ -189,7 +190,8 @@ def list_media_page(  # pylint: disable=too-many-arguments
     ``media_id_filter`` optionally restricts the page to a subset of media
     (the review filter); an empty collection yields no rows. ``sort`` is one
     of the repository's ``SORT_*`` constants, or None for the gallery's
-    file-name order.
+    file-name order. ``caption_type`` only matters to the caption-score
+    sorts, which rank on the score of that type's caption.
     """
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
@@ -203,6 +205,7 @@ def list_media_page(  # pylint: disable=too-many-arguments
             quality_metric_selected=quality_metric_selected,
             media_id_filter=media_id_filter,
             sort=sort,
+            caption_type=caption_type,
         )
     ]
 

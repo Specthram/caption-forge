@@ -23,6 +23,18 @@ export const GRID_SORT_OPTIONS: SortOption[] = [
   { value: "duration_asc", label: "Sort · duration ↑ shortest" },
 ];
 
+/**
+ * The Caption grid, which additionally ranks by the reference-free caption
+ * score (Score all captions, left panel) — of the caption *type* on screen,
+ * so switching type re-ranks. Media whose caption was never scored land last
+ * either way.
+ */
+export const CAPTION_SORT_OPTIONS: SortOption[] = [
+  ...GRID_SORT_OPTIONS,
+  { value: "caption_score_desc", label: "Sort · caption score ↓ best" },
+  { value: "caption_score_asc", label: "Sort · caption score ↑ worst" },
+];
+
 /** The Media library, whose default has always been newest-first. */
 export const LIBRARY_SORT_OPTIONS: SortOption[] = [
   { value: "date_desc", label: "Sort · newest" },

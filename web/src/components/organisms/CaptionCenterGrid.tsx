@@ -13,7 +13,7 @@ import { useSelectionStore } from "../../store/selectionStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { Segmented } from "../atoms";
 import { GridSortControl } from "../molecules/GridSortControl";
-import { GRID_SORT_OPTIONS } from "../../lib/gridSorts";
+import { CAPTION_SORT_OPTIONS } from "../../lib/gridSorts";
 import { MediaCard } from "../molecules/MediaCard";
 import { VideoFpsBulkBar } from "./VideoFpsBulkBar";
 
@@ -202,7 +202,7 @@ export function CaptionCenterGrid() {
         <GridSortControl
           value={sort}
           onChange={setCaptionSort}
-          options={GRID_SORT_OPTIONS}
+          options={CAPTION_SORT_OPTIONS}
           durations={durations}
         />
 
