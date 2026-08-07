@@ -88,6 +88,16 @@ export const colors = {
   watermarkAmber: "#e0b356",
   watermarkAmberBg: "#2a2312",
 
+  // Balance (Caption → Balance tab) — a media matching several word groups
+  // is an anomaly, not a status: it gets its own violet, distinct from the
+  // ember actions and from the Watermark Lab's own violet surface.
+  mixed: "#c79be0",
+  mixedHover: "#e0c7f2",
+  mixedText: "#d5c3e8",
+  mixedBg: "#2b2130",
+  mixedPanel: "#221b28",
+  mixedBorder: "#4a3a55",
+
   // Tag categories
   catCharacter: "#e06c9d",
   catFraming: "#e0b356",
@@ -246,6 +256,36 @@ export const clusterColors = [
 
 export function clusterColor(index: number): string {
   return clusterColors[index % clusterColors.length];
+}
+
+/**
+ * Slice palette of the Balance donut. Word groups ride the app's own accents
+ * (cycled in the order the user created them); a *mixed* slice — a media
+ * matching several groups — rides the violet family instead, so an anomaly
+ * never reads as just another group.
+ */
+export const balanceGroupColors = [
+  colors.accent,
+  colors.info,
+  colors.ok,
+  colors.warn,
+  colors.composition,
+  colors.fav,
+  colors.danger,
+] as const;
+
+export const balanceMixedColors = [
+  "#a884d8",
+  "#8a6db3",
+  colors.mixed,
+] as const;
+
+export function balanceGroupColor(index: number): string {
+  return balanceGroupColors[index % balanceGroupColors.length];
+}
+
+export function balanceMixedColor(index: number): string {
+  return balanceMixedColors[index % balanceMixedColors.length];
 }
 
 /** Tag chip colour by category name (falls back to general grey). */

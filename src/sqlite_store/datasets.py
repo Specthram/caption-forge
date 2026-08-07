@@ -500,6 +500,23 @@ def media_ids_in_dataset(dataset_id: int) -> set:
     return {row["media_id"] for row in rows}
 
 
+def dataset_media_hidden_flags(dataset_id: int) -> dict:
+    """Return ``{media_id: hidden}`` for every live media of a dataset.
+
+    One query, no disk access — unlike :func:`media_in_dataset`, which
+    stats each media's effective file. Backs the Balance tab, which needs
+    the whole dataset's ids (and whether the user hid each entry) to bucket
+    its captions without materializing a single file path.
+    """
+    rows = _query_all(
+        "SELECT dm.media_id AS media_id, dm.hidden AS hidden "
+        "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
+        "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL",
+        (int(dataset_id),),
+    )
+    return {row["media_id"]: bool(row["hidden"]) for row in rows}
+
+
 def is_media_in_dataset(dataset_id: int, media_id: int) -> bool:
     """Return whether a media is linked to a dataset."""
     return (

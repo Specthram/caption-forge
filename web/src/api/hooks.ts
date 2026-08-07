@@ -20,6 +20,9 @@ import type {
   AutobuildSuggestedTag,
   AutobuildUpgrade,
   AutobuildUpgrades,
+  BalanceDistribution,
+  BalanceGrid,
+  BalanceGroup,
   CaptionGrid,
   CaptionGroundingResponse,
   CaptionReplaceCount,
@@ -569,7 +572,83 @@ function useCaptionInvalidator() {
   return () => {
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
+    // The Balance tab is live: an edited caption moves its media between
+    // slices, so the distribution and its grid go stale with the gallery.
+    client.invalidateQueries({ queryKey: ["balance-distribution"] });
+    client.invalidateQueries({ queryKey: ["balance-grid"] });
   };
+}
+
+// -- Balance (word-group distribution) --------------------------------------
+
+/** The word groups saved with a dataset (the Balance tab's left panel). */
+export function useBalanceGroups(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["balance-groups", datasetId],
+    queryFn: () =>
+      api.get<{ groups: BalanceGroup[] }>("/balance/groups", {
+        dataset_id: datasetId,
+      }),
+    enabled: datasetId != null,
+  });
+}
+
+/** Replace a dataset's word groups (the whole set, every edit). */
+export function useSaveBalanceGroups() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { dataset_id: number; groups: BalanceGroup[] }) =>
+      api.put<{ groups: BalanceGroup[] }>("/balance/groups", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["balance-groups", vars.dataset_id], data);
+      client.invalidateQueries({ queryKey: ["balance-distribution"] });
+      client.invalidateQueries({ queryKey: ["balance-grid"] });
+    },
+  });
+}
+
+/** How the dataset's media spread across those groups (donut + legend). */
+export function useBalanceDistribution(
+  datasetId: number | null,
+  captionType: string,
+  includeHidden: boolean,
+) {
+  return useQuery({
+    queryKey: ["balance-distribution", datasetId, captionType, includeHidden],
+    queryFn: () =>
+      api.get<BalanceDistribution>("/balance/distribution", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+        include_hidden: includeHidden,
+      }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export interface BalanceGridParams {
+  dataset_id: number;
+  caption_type: string;
+  /** The selected bucket key, or "" for every counted media. */
+  bucket: string;
+  include_hidden: boolean;
+  offset: number;
+  limit: number;
+  quality_metric: string;
+}
+
+/** One paged screen of the media behind a slice (or behind them all). */
+export function useBalanceGrid(params: BalanceGridParams, enabled: boolean) {
+  return useQuery({
+    queryKey: ["balance-grid", params],
+    queryFn: () =>
+      api.get<BalanceGrid>(
+        "/balance/grid",
+        params as unknown as Record<string, unknown>,
+      ),
+    enabled,
+    placeholderData: (prev) => prev,
+  });
 }
 
 // -- Caption mutations ------------------------------------------------------
@@ -2450,6 +2529,9 @@ export function useMediaInvalidator() {
     client.invalidateQueries({ queryKey: ["library-grid"] });
     client.invalidateQueries({ queryKey: ["media-full"] });
     client.invalidateQueries({ queryKey: ["nav-counts"] });
+    // A tag is half of what the Balance tab matches on.
+    client.invalidateQueries({ queryKey: ["balance-distribution"] });
+    client.invalidateQueries({ queryKey: ["balance-grid"] });
   };
 }
 

@@ -320,6 +320,57 @@ export interface CaptionGrid {
   items: CaptionCard[];
 }
 
+/** One word group of the Balance tab (saved with the dataset). */
+export interface BalanceGroup {
+  id: string;
+  label: string;
+  words: string[];
+}
+
+/**
+ * One slice of the Balance donut: a single group, a *mixed* combination
+ * (a media matched several groups — an anomaly), or the "no match" rest.
+ */
+export interface BalanceBucket {
+  key: string;
+  kind: "group" | "mixed" | "none";
+  label: string;
+  group_ids: string[];
+  count: number;
+}
+
+export interface BalanceDistribution {
+  total: number;
+  /** How many media the dataset hides — excluded unless asked for. */
+  hidden: number;
+  mixed_media: number;
+  no_match_media: number;
+  group_counts: Record<string, number>;
+  groups: BalanceGroup[];
+  buckets: BalanceBucket[];
+}
+
+export interface BalanceCard {
+  key: string;
+  name: string;
+  is_video: boolean;
+  duration: number | null;
+  missing: boolean;
+  hidden: boolean;
+  thumb: string;
+  quality: number | null;
+  groups: { group_id: string; label: string }[];
+  crop: CropInfo | null;
+  clip: ClipInfo | null;
+}
+
+export interface BalanceGrid {
+  total: number;
+  items: BalanceCard[];
+  /** The selected bucket no longer exists (edits dissolved it). */
+  stale: boolean;
+}
+
 export interface TagChipData {
   id: number;
   name: string;

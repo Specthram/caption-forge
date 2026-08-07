@@ -197,6 +197,13 @@ class TagRefBody(BaseModel):
     category_id: int | None = None
 
 
+class BalanceGroupsBody(BaseModel):
+    """Body replacing a dataset's Balance word groups, whole set at once."""
+
+    dataset_id: int
+    groups: list[dict]
+
+
 class ReviewTargetBody(BaseModel):
     """Body identifying a caption to review/act on within a dataset."""
 

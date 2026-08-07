@@ -194,6 +194,17 @@ interface ReviewWizardState {
   index: number;
 }
 
+/**
+ * The Balance tab's browsing state: which slice of the donut is selected
+ * (a bucket key — a group id, a mixed combination, or "none") and which page
+ * of that slice's media the grid is on. The "show hidden media" switch is
+ * deliberately NOT here: it is a momentary check, not a place.
+ */
+interface BalanceViewState {
+  sel: string | null;
+  page: number;
+}
+
 /** The full-screen caption editor overlay. */
 interface CaptionEditorState {
   open: boolean;
@@ -214,10 +225,19 @@ interface UiState {
   captionSort: string;
   page: number;
   focusKey: string | null;
-  /** Caption workspace sub-tab: the gallery or the rule-based Review queue. */
-  captionTab: "caption" | "review";
+  /**
+   * Caption workspace sub-tab: the gallery, the rule-based Review queue, or
+   * the word-group Balance view.
+   */
+  captionTab: "caption" | "review" | "balance";
   /** Detail panel width in px (drag handle on its left edge, 280–560). */
   panelWidth: number;
+  /**
+   * Composer: blow a candidate up while the cursor rests on it. A way of
+   * working rather than a place, so it is persisted like the filters and
+   * survives the modal being closed.
+   */
+  composerHoverZoom: boolean;
   reviewWizard: ReviewWizardState;
   captionEditor: CaptionEditorState;
   /** A single-media review job id awaiting completion (auto-opens wizard). */
@@ -226,6 +246,7 @@ interface UiState {
    *  inspector navigates to "Open in Media". */
   mediaFocusKey: string | null;
 
+  balanceView: BalanceViewState;
   datasetsView: DatasetsViewState;
   mediaView: MediaViewState;
   watermarkView: WatermarkViewState;
@@ -244,8 +265,10 @@ interface UiState {
   setView: (view: ViewId) => void;
   setDataset: (id: number | null) => void;
   setCaptionType: (type: string) => void;
-  setCaptionTab: (tab: "caption" | "review") => void;
+  setCaptionTab: (tab: "caption" | "review" | "balance") => void;
+  setBalanceView: (partial: Partial<BalanceViewState>) => void;
   setPanelWidth: (width: number) => void;
+  setComposerHoverZoom: (on: boolean) => void;
   openReviewWizard: (index?: number) => void;
   closeReviewWizard: () => void;
   setReviewWizard: (partial: Partial<ReviewWizardState>) => void;
@@ -408,10 +431,12 @@ export const useUiStore = create<UiState>()(
       mediaFocusKey: null,
       captionTab: "caption",
       panelWidth: 320,
+      composerHoverZoom: false,
       reviewWizard: { open: false, index: 0 },
       captionEditor: { open: false, key: null },
       pendingReviewJob: null,
 
+      balanceView: { sel: null, page: 1 },
       datasetsView: DEFAULT_DATASETS_VIEW,
       mediaView: DEFAULT_MEDIA_VIEW,
       watermarkView: DEFAULT_WATERMARK_VIEW,
@@ -440,6 +465,7 @@ export const useUiStore = create<UiState>()(
       setCaptionTab: (captionTab) => set({ captionTab }),
       setPanelWidth: (panelWidth) =>
         set({ panelWidth: Math.max(280, Math.min(560, panelWidth)) }),
+      setComposerHoverZoom: (composerHoverZoom) => set({ composerHoverZoom }),
       openReviewWizard: (index = 0) =>
         set({ reviewWizard: { open: true, index } }),
       closeReviewWizard: () =>
@@ -469,6 +495,16 @@ export const useUiStore = create<UiState>()(
       setPage: (page) => set({ page }),
       setFocus: (focusKey) => set({ focusKey }),
       setMediaFocus: (mediaFocusKey) => set({ mediaFocusKey }),
+
+      // A changed slice makes the current page meaningless: back to page 1.
+      setBalanceView: (partial) =>
+        set((state) => ({
+          balanceView: {
+            ...state.balanceView,
+            ...partial,
+            page: partial.page ?? (partial.sel !== undefined ? 1 : state.balanceView.page),
+          },
+        })),
 
       setDatasetsView: (partial) =>
         set((state) => ({
@@ -598,6 +634,8 @@ export const useUiStore = create<UiState>()(
         mediaFocusKey: state.mediaFocusKey,
         captionTab: state.captionTab,
         panelWidth: state.panelWidth,
+        composerHoverZoom: state.composerHoverZoom,
+        balanceView: state.balanceView,
         datasetsView: state.datasetsView,
         mediaView: state.mediaView,
         watermarkView: state.watermarkView,

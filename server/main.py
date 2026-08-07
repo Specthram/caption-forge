@@ -27,6 +27,7 @@ from server import env, media, ws
 from server.jobs import manager
 from server.routers import (
     autobuild,
+    balance,
     caption_score,
     captions,
     clips,
@@ -92,6 +93,7 @@ for router in (
     datasets.router,
     autobuild.router,
     captions.router,
+    balance.router,
     crops.router,
     clips.router,
     medias.router,

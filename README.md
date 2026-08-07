@@ -44,6 +44,15 @@ React + FastAPI desktop-style UI, served at <http://127.0.0.1:7776>.
   profile reads one, a video alias inside its own in/out points. Every proposed
   fix is human-validated in a keyboard-driven wizard — nothing is applied
   silently.
+- **Caption balance** — a **Balance** sub-tab where you define word groups
+  (framing, lighting, anything you want to dose: `portrait`, `full-body`,
+  `medium-shot`…) and watch how the dataset spreads across them on a live
+  donut. A word matches as a substring of the caption *or* as an exact tag,
+  case-insensitively, so one group can hold several spellings. Media matching
+  two groups land in a **mixed** slice flagged as an anomaly, media matching
+  none in a "no match" slice; clicking a slice filters the grid to it. The
+  word set is saved with the dataset, and every count follows caption and tag
+  edits with no refresh.
 - **Tagging** — WD14 auto-tagger, colored tags in categories, and
   folder→tag mapping rules on import. you can import tags. A crop starts with
   a copy of its parent's tags and owns them from then on — edit them for that

@@ -62,6 +62,7 @@ from src.sqlite_store.datasets import (
     count_media_in_dataset,
     media_in_dataset_page,
     media_ids_in_dataset,
+    dataset_media_hidden_flags,
     is_media_in_dataset,
     dataset_media_pending_score,
     dataset_media_pending_embedding,
@@ -70,6 +71,12 @@ from src.sqlite_store.datasets import (
     remove_triggerword_from_dataset,
     dataset_triggerwords,
     triggerword_prefix,
+)
+
+from src.sqlite_store.balance import (
+    get_balance_groups,
+    set_balance_groups,
+    delete_balance_groups,
 )
 
 from src.sqlite_store.reports import (
@@ -417,12 +424,14 @@ __all__ = [
     "create_zone",
     "dataset_caption_bulk",
     "dataset_captions_bulk",
+    "dataset_media_hidden_flags",
     "dataset_media_pending_embedding",
     "dataset_media_pending_score",
     "dataset_resolutions",
     "dataset_triggerwords",
     "decide_finding",
     "dedupe_tags",
+    "delete_balance_groups",
     "delete_caption_grounding",
     "delete_caption_scores",
     "delete_clip",
@@ -452,6 +461,7 @@ __all__ = [
     "flattened_media_ids",
     "folder_rules_map",
     "get_autobuild_recipe",
+    "get_balance_groups",
     "get_caption",
     "get_caption_grounding",
     "get_caption_scores",
@@ -600,6 +610,7 @@ __all__ = [
     "set_library_name",
     "set_library_path",
     "set_library_recursive",
+    "set_balance_groups",
     "set_media_discarded",
     "set_media_favorite",
     "set_media_hidden",

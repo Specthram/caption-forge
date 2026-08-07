@@ -511,6 +511,18 @@ CREATE TABLE IF NOT EXISTS autobuild_recipe (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- The word groups of the Caption → Balance tab: the framing/lighting/etc.
+-- vocabulary the user doses a dataset against, as one JSON blob per dataset
+-- (``[{id, label, words: [...]}]``). A blob, not a relational pair of
+-- tables, because the set is always read and written whole.
+CREATE TABLE IF NOT EXISTS dataset_balance_group (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dataset_id INTEGER NOT NULL UNIQUE
+        REFERENCES dataset (id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS dataset_issue_resolution (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     dataset_id INTEGER NOT NULL
