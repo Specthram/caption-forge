@@ -198,6 +198,17 @@ class Corpus:  # pylint: disable=too-many-instance-attributes
     depth_vectors: dict = field(default_factory=dict)
 
     @cached_property
+    def by_id(self) -> dict:
+        """Return ``{media_id: item}`` over the dataset and the pool.
+
+        The pool holds the dataset's own media too (the composer opens on
+        the set as it stands), so one lookup answers for both.
+        """
+        return {
+            item["id"]: item for item in list(self.dataset) + list(self.pool)
+        }
+
+    @cached_property
     def hash_table(self) -> tuple:
         """Return ``(ids, phash, dhash, rows)`` over the hashed media.
 
@@ -327,13 +338,31 @@ def empty_zones(dataset_points, pool_points) -> tuple:
     )
 
 
+def _unique_items(dataset, pool) -> list:
+    """Return the dataset and the pool as one list, one entry per media.
+
+    The two overlap by design: the pool carries the dataset's own media,
+    because the composer opens on the set as it stands (see
+    :func:`candidates`). Every geometry built over "everything the session
+    knows" walks this list, never the raw concatenation.
+    """
+    seen: set = set()
+    items = []
+    for item in list(dataset) + list(pool):
+        if item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        items.append(item)
+    return items
+
+
 def _hashed_items(dataset, pool, hashes) -> list:
     """Return the media dicts carrying their ``phash`` / ``dhash``."""
     return [
         {**item, "phash": pair[0], "dhash": pair[1]}
         for item, pair in (
             (item, hashes.get(item["id"]) or (None, None))
-            for item in list(dataset) + list(pool)
+            for item in _unique_items(dataset, pool)
         )
     ]
 
@@ -352,7 +381,7 @@ def _hash_twins(dataset, pool, hashes) -> dict:
 def _hash_table(dataset, pool, hashes) -> tuple:
     """Return ``(ids, phash, dhash, rows)`` of the hashed media."""
     ids, phash_hex, dhash_hex = [], [], []
-    for item in list(dataset) + list(pool):
+    for item in _unique_items(dataset, pool):
         pair = hashes.get(item["id"])
         if not pair or not pair[0] or not pair[1]:
             continue
@@ -495,8 +524,9 @@ def build_corpus(dataset, pool, vectors, hashes, depth_vectors=None) -> Corpus:
     depth_units = {
         mid: _unit(vector) for mid, vector in (depth_vectors or {}).items()
     }
-    names = {item["id"]: item["name"] for item in list(dataset) + list(pool)}
-    ids = [item["id"] for item in list(dataset) + list(pool)]
+    everything = _unique_items(dataset, pool)
+    names = {item["id"]: item["name"] for item in everything}
+    ids = [item["id"] for item in everything]
     xy = _layout(ids, units)
     dataset_ids = [item["id"] for item in dataset]
     zones = empty_zones(
@@ -733,9 +763,16 @@ def candidates(
 ) -> list:
     """Return the annotated, filtered and sorted candidates.
 
-    A selected candidate always survives the filters: hiding an image the
-    user just picked, because a slider moved, would silently drop it from
-    the composition.
+    The pool carries the media the dataset already holds as well: the
+    composer opens on the dataset *as it stands*, its media ticked like
+    any other pick, so a session resumes where the last one stopped. They
+    are flagged ``in_dataset`` and obey every filter, which is what keeps
+    a five-thousand-media dataset from burying the candidates.
+
+    A freshly picked candidate — one the user ticked in this session, not
+    one that was already in — always survives the filters: hiding an image
+    just clicked, because a slider moved, would silently drop it from the
+    composition.
 
     Parameters
     ----------
@@ -744,7 +781,7 @@ def candidates(
     filters : Filters
         The left rail and toolbar state.
     picked : set of int
-        The media ids currently selected.
+        The media ids currently selected (the dataset's own included).
     relevance : dict, optional
         ``{media_id: cosine}`` of a semantic query; None when the search
         box is empty (or no SigLIP vector is stored).
@@ -754,7 +791,7 @@ def candidates(
     list of dict
         One row per surviving candidate, in display order, each carrying
         the media dict under ``"item"`` plus the annotations of
-        :func:`annotate`.
+        :func:`annotate` and an ``in_dataset`` flag.
     """
     picked = set(picked)
     references = _reference_ids(corpus, picked)
@@ -770,14 +807,19 @@ def candidates(
         else None
     )
     semantic = _semantic_keep(relevance) if relevance else None
+    member_ids = {item["id"] for item in corpus.dataset}
     rows = []
     for item in corpus.pool:
         media_id = item["id"]
-        selected = media_id in picked
+        member = media_id in member_ids
+        # Only a *fresh* pick is pinned through the filters. What the
+        # dataset already holds is browsed like everything else — the rail
+        # must be able to narrow the grid down to what is being looked at.
+        pinned = media_id in picked and not member
         score = metric_score(item, filters.metric)
         near = _alert_of(corpus, media_id, twins, nearest)
         gap = media_id in corpus.gap_ids
-        if not selected:
+        if not pinned:
             if not _passes_static(item, filters, score):
                 continue
             if semantic is not None and media_id not in semantic:
@@ -798,6 +840,7 @@ def candidates(
                 "gain": _gain_of(nearest, media_id),
                 "near_dup": near,
                 "in_gap": gap,
+                "in_dataset": member,
                 "xy": _round_point(point),
             }
         )
@@ -851,9 +894,14 @@ def duplicate_alerts(corpus: Corpus, picked) -> list:
     nearest = nearest_reference(corpus, ids, references)
     twins = hash_twin_map(corpus, ids, references)
     alerts = []
+    # One alert per *pair*: both sides of a duplicate are in the selection
+    # now that it holds the dataset itself, and counting them twice would
+    # double the hygiene penalty of a single problem.
+    flagged: set = set()
     for media_id in ids:
         near = _alert_of(corpus, media_id, twins, nearest)
-        if near:
+        if near and near["media_id"] not in flagged:
+            flagged.add(media_id)
             alerts.append(
                 {
                     "media_id": media_id,
@@ -864,14 +912,16 @@ def duplicate_alerts(corpus: Corpus, picked) -> list:
     return alerts
 
 
-def _pillars(corpus: Corpus, picked, metric: str) -> dict:
-    """Return the projected quality / diversity / hygiene pillars."""
-    picked = set(picked)
-    items = corpus.dataset + [
-        item for item in corpus.pool if item["id"] in picked
-    ]
-    ids = [item["id"] for item in items]
-    dups = len(duplicate_alerts(corpus, picked))
+def _pillars(corpus: Corpus, ids, metric: str) -> dict:
+    """Return the quality / diversity / hygiene pillars of one set.
+
+    ``ids`` is the whole set being scored — the projected dataset (the
+    selection) for the panel, the dataset as it stands for the baseline
+    the delta is read against.
+    """
+    ids = sorted(set(ids))
+    items = [corpus.by_id[i] for i in ids if i in corpus.by_id]
+    dups = len(duplicate_alerts(corpus, ids))
     return {
         "quality": _mean_quality(items, metric),
         "diversity": _spread(corpus, ids),
@@ -897,8 +947,9 @@ def _overall(pillars: dict) -> float | None:
 def framing_distribution(corpus: Corpus, picked, tags_by_id, buckets) -> list:
     """Return the per-bucket framing split of the projected dataset.
 
-    Each row separates what the dataset already holds from what the
-    selection would add, which is exactly how the panel stacks its bars.
+    The selection *is* the projected dataset; each row separates the part
+    of it the dataset already holds from the part it would gain, which is
+    exactly how the panel stacks its bars.
 
     Returns
     -------
@@ -906,13 +957,16 @@ def framing_distribution(corpus: Corpus, picked, tags_by_id, buckets) -> list:
         ``{"bucket", "base", "added", "total", "share", "under"}``.
     """
     picked = set(picked)
-    added_items = [item for item in corpus.pool if item["id"] in picked]
+    member_ids = {item["id"] for item in corpus.dataset}
     counts: dict = {}
-    for items, key in ((corpus.dataset, "base"), (added_items, "added")):
-        for item in items:
-            bucket = framing.classify(tags_by_id.get(item["id"], ()), buckets)
-            counts.setdefault(bucket, {"base": 0, "added": 0})[key] += 1
-    total = len(corpus.dataset) + len(added_items)
+    for media_id in sorted(picked):
+        item = corpus.by_id.get(media_id)
+        if item is None:
+            continue
+        bucket = framing.classify(tags_by_id.get(media_id, ()), buckets)
+        key = "base" if media_id in member_ids else "added"
+        counts.setdefault(bucket, {"base": 0, "added": 0})[key] += 1
+    total = len(picked)
     rows = []
     for bucket in list(buckets) + [framing.UNKNOWN_BUCKET]:
         entry = counts.get(bucket)
@@ -1034,16 +1088,17 @@ def preview(
 ) -> dict:
     """Return the live composition panel of one selection.
 
-    Every number is recomputed from scratch over ``dataset + picked``, and
-    the same numbers over ``dataset`` alone give the delta the grade card
-    shows.
+    The selection *is* the projected dataset — it opens on the media the
+    dataset already holds, and unticking one is how it leaves. Every
+    number is recomputed from scratch over it, and the same numbers over
+    the dataset as it stands give the delta the grade card shows.
 
     Parameters
     ----------
     corpus : Corpus
         The session geometry (see :func:`build_corpus`).
     picked : iterable of int
-        The selected media ids.
+        The selected media ids — the dataset as it would be saved.
     metric : str
         The quality metric of the badges and of the quality pillar.
     tags_by_id : dict
@@ -1059,20 +1114,22 @@ def preview(
         The payload of ``POST /datasets/{id}/compose/preview``.
     """
     picked = set(picked)
+    dataset_ids = [item["id"] for item in corpus.dataset]
     projected = _pillars(corpus, picked, metric)
-    base = _pillars(corpus, set(), metric)
+    base = _pillars(corpus, dataset_ids, metric)
     score = _overall(projected)
     base_score = _overall(base)
-    dataset_ids = [item["id"] for item in corpus.dataset]
     low_quality = sum(
         1
-        for item in corpus.pool
-        if item["id"] in picked
-        and (metric_score(item, metric) or 0.0)
+        for media_id in picked
+        if (metric_score(corpus.by_id.get(media_id, {}), metric) or 0.0)
         < dataset_quality.LOW_QUALITY_FLOOR
     )
     framing_rows = framing_distribution(corpus, picked, tags_by_id, buckets)
-    total = len(corpus.dataset) + len(picked)
+    # The kept part of the selection is what the dataset already holds; the
+    # rest is what it would gain. Together they are the projected size.
+    kept = len(picked & set(dataset_ids))
+    total = len(picked)
     return {
         "score": score,
         "base_score": base_score,
@@ -1085,8 +1142,8 @@ def preview(
             "duplicates": projected["duplicates"],
         },
         "size": {
-            "base": len(corpus.dataset),
-            "picked": len(picked),
+            "base": kept,
+            "picked": total - kept,
             "total": total,
             "min": size_range[0],
             "max": size_range[1],

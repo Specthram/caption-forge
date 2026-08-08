@@ -1797,6 +1797,21 @@ export function useDeleteDataset() {
   });
 }
 
+/**
+ * The ids of every media a dataset links — the composer's starting pick.
+ *
+ * Ids, not cards: the modal opens on the whole set (it is the selection it
+ * resumes), which no page of the media grid can give it.
+ */
+export function useDatasetMediaIds(datasetId: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["dataset-media-ids", datasetId],
+    queryFn: () =>
+      api.get<{ ids: number[] }>(`/datasets/${datasetId}/media/ids`),
+    enabled: enabled && datasetId != null,
+  });
+}
+
 export function useAddDatasetMedia() {
   const client = useQueryClient();
   return useMutation({
@@ -1805,6 +1820,7 @@ export function useAddDatasetMedia() {
     onSuccess: (_data, vars) => {
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
+      client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-candidates", vars.id] });
     },
   });
@@ -1820,6 +1836,7 @@ export function useRemoveDatasetMedia() {
     onSuccess: (_data, vars) => {
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
+      client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-candidates", vars.id] });
     },
   });

@@ -166,6 +166,18 @@ def dataset_media_counts(dataset_id: int) -> dict:
     }
 
 
+@router.get("/{dataset_id}/media/ids")
+def dataset_media_ids(dataset_id: int) -> dict:
+    """Return the ids of the media a dataset links.
+
+    The composer opens on them: they are its starting selection, ticked
+    like any other pick, so a picking session resumes where the last one
+    stopped. Ids only — no disk stat, no card — because the modal needs
+    the *whole* set, not a page.
+    """
+    return {"ids": sorted(store.media_ids_in_dataset(dataset_id))}
+
+
 @router.post("/{dataset_id}/media")
 def add_media(dataset_id: int, body: MediaIdsBody) -> dict:
     """Link media to the dataset (never copied)."""
@@ -202,13 +214,17 @@ def _build_corpus(dataset_id: int, filters) -> object:
     relative to the other candidates — no single page can answer them.
     """
     members = store.media_in_dataset(dataset_id)
+    # The pool keeps the dataset's own media: the composer opens on the
+    # selection as it stands, ticked, and unticking one is how it leaves the
+    # dataset. They are candidates like the others — same filters, same
+    # ranking — and `corpus.dataset` stays the *baseline* the delta reads
+    # against.
     pool = store.library_media_set(
         tag_ids=filters["tag_ids"] or None,
         match=filters["match"],
         exclude_tag_ids=filters["exclude_tag_ids"] or None,
-        not_in_dataset_id=dataset_id,
     )
-    ids = [item["id"] for item in members + pool]
+    ids = sorted({item["id"] for item in members + pool})
     return dataset_compose.build_corpus(
         members,
         pool,
@@ -289,6 +305,7 @@ def _candidate_card(row: dict, metric: str) -> dict:
     card["gain"] = row["gain"]
     card["near_dup"] = row["near_dup"]
     card["in_gap"] = row["in_gap"]
+    card["in_dataset"] = row["in_dataset"]
     card["xy"] = row["xy"]
     card["metric"] = metric
     return card
@@ -307,7 +324,11 @@ def _metric_choices() -> list:
 
 @router.post("/{dataset_id}/candidates")
 def candidates(dataset_id: int, body: ComposeCandidatesBody) -> dict:
-    """Return the composer's candidates: library media not in the dataset.
+    """Return the composer's grid: the candidates, plus what is already in.
+
+    The candidates are the library media the dataset does not hold; the
+    dataset's own media come back too, flagged ``in_dataset`` so the grid
+    can tick and lock them, and counted apart under ``members``.
 
     Beyond the page itself, the payload carries what the composer draws
     around it: how many candidates fall in an empty zone of the corpus and
@@ -346,17 +367,23 @@ def candidates(dataset_id: int, body: ComposeCandidatesBody) -> dict:
         set(body.selected_ids),
         _semantic_relevance(body.semantic_q, pool_ids),
     )
+    # The dataset's own media are rows of the grid like any other, but they
+    # are not *candidates*: neither the counter, nor "Select all", nor the
+    # map's candidate cloud (they are drawn as the dataset layer) count them.
+    member_ids = {item["id"] for item in corpus.dataset}
+    free = [row for row in rows if not row["in_dataset"]]
     page = rows[body.offset : body.offset + body.limit]
     return {
         "total": len(rows),
-        "pool": len(pool),
+        "members": len(rows) - len(free),
+        "pool": sum(1 for item in pool if item["id"] not in member_ids),
         # Every filtered id (not just the page) so the composer's "Select
         # all" can pick the whole filtered set at once — on demand only,
         # because at library scale it dwarfs the rest of the payload.
-        "ids": [row["id"] for row in rows] if body.want_ids else [],
+        "ids": [row["id"] for row in free] if body.want_ids else [],
         "items": [_candidate_card(row, body.metric) for row in page],
         "pool_points": dataset_compose.sample_points(
-            [row["xy"] for row in rows if row["xy"]]
+            [row["xy"] for row in free if row["xy"]]
         ),
         "gap_count": dataset_compose.gap_count(corpus),
         "semantic_available": _semantic_available(),

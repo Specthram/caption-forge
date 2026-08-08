@@ -75,11 +75,13 @@ def test_candidates_annotate_every_card(client):
     """Each candidate carries its score, gain, map point and dup alert."""
     test_client, scenario = client
     body = _candidates(test_client, scenario["dataset_id"], metric="musiq")
-    assert body["total"] == 2
+    # Two candidates plus the dataset's own media, which rides along ticked.
+    assert body["total"] == 3
+    assert body["members"] == 1
     assert body["pool"] == 2
     assert len(body["pool_points"]) == 2
     assert body["semantic_available"] is False
-    card = body["items"][0]
+    card = next(row for row in body["items"] if not row["in_dataset"])
     assert card["score"] is not None
     assert 0.0 <= card["gain"] <= 1.0
     assert card["near_dup"] is None
@@ -122,7 +124,7 @@ def test_candidates_page_the_filtered_set(client):
     """Offset and limit slice the ranked rows, total counts them all."""
     test_client, scenario = client
     body = _candidates(test_client, scenario["dataset_id"], limit=1)
-    assert body["total"] == 2
+    assert body["total"] == 3
     assert len(body["items"]) == 1
 
 
@@ -152,8 +154,26 @@ def test_a_semantic_query_is_skipped_without_vectors(client):
     body = _candidates(
         test_client, scenario["dataset_id"], semantic_q="a red circle"
     )
-    assert body["total"] == 2
+    assert body["total"] == 3
     assert body["semantic_available"] is False
+
+
+def test_the_dataset_media_come_back_ticked_and_locked(client):
+    """The picker states what is already in instead of hiding it."""
+    test_client, scenario = client
+    body = _candidates(test_client, scenario["dataset_id"], metric="musiq")
+    members = [card for card in body["items"] if card["in_dataset"]]
+    assert [int(card["key"]) for card in members] == [scenario["ids"][0]]
+    assert members[0]["near_dup"] is None
+    assert members[0]["gain"] == 0.0
+
+
+def test_select_all_never_offers_a_media_already_in(client):
+    """The id list behind "Select all" is candidates only."""
+    test_client, scenario = client
+    body = _candidates(test_client, scenario["dataset_id"], want_ids=True)
+    assert scenario["ids"][0] not in body["ids"]
+    assert sorted(body["ids"]) == sorted(scenario["ids"][1:])
 
 
 def test_compose_preview_projects_the_selection(client):
@@ -162,7 +182,12 @@ def test_compose_preview_projects_the_selection(client):
     dataset_id = scenario["dataset_id"]
     response = test_client.post(
         f"/api/datasets/{dataset_id}/compose/preview",
-        json={"selected_media_ids": [scenario["ids"][2]], "metric": "musiq"},
+        json={
+            # The selection is the projected dataset: what is already in
+            # (the first media) plus the pick.
+            "selected_media_ids": [scenario["ids"][0], scenario["ids"][2]],
+            "metric": "musiq",
+        },
     )
     assert response.status_code == 200
     body = response.json()
@@ -182,16 +207,28 @@ def test_compose_preview_projects_the_selection(client):
     assert body["advice"]
 
 
-def test_compose_preview_without_a_selection_has_no_delta(client):
-    """An empty selection projects the dataset exactly as it is."""
+def test_compose_preview_of_the_dataset_itself_has_no_delta(client):
+    """Opened and left alone, the picker projects the dataset as it is."""
+    test_client, scenario = client
+    response = test_client.post(
+        f"/api/datasets/{scenario['dataset_id']}/compose/preview",
+        json={"selected_media_ids": [scenario["ids"][0]], "metric": "musiq"},
+    )
+    body = response.json()
+    assert body["delta"] == pytest.approx(0.0)
+    assert body["size"] == {**body["size"], "base": 1, "picked": 0}
+
+
+def test_compose_preview_follows_an_unticked_member(client):
+    """Unticking what is in projects the dataset without it."""
     test_client, scenario = client
     response = test_client.post(
         f"/api/datasets/{scenario['dataset_id']}/compose/preview",
         json={"selected_media_ids": [], "metric": "musiq"},
     )
     body = response.json()
-    assert body["delta"] == pytest.approx(0.0)
-    assert body["size"]["picked"] == 0
+    assert body["size"]["total"] == 0
+    assert body["size"]["base"] == 0
 
 
 def test_compose_release_is_safe_without_a_loaded_model(client):

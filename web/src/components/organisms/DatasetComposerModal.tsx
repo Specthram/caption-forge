@@ -21,7 +21,9 @@ import {
   useComposeCandidateIds,
   useComposePreview,
   useDatasetCandidates,
+  useDatasetMediaIds,
   useReleaseComposeModel,
+  useRemoveDatasetMedia,
 } from "../../api/hooks";
 import type { ComposeParams } from "../../api/hooks";
 import type { ComposeCandidate, ComposePreview } from "../../api/types";
@@ -151,8 +153,11 @@ export function DatasetComposerModal({
   const [search, setSearch] = useState("");
   const [gapsMode, setGapsMode] = useState(false);
   const [similarMode, setSimilarMode] = useState(false);
+  // The selection *is* the dataset: it opens on what the dataset already
+  // links, and unticking one of those is how it gets unlinked on apply.
   const [picked, setPicked] = useState<number[]>([]);
   const [allPicked, setAllPicked] = useState(false);
+  const started = useRef(false);
   const [hovered, setHovered] = useState<number | null>(null);
   const [compare, setCompare] = useState<ComposeCandidate | null>(null);
   const [peek, setPeek] = useState<{
@@ -168,10 +173,27 @@ export function DatasetComposerModal({
   const peekTimer = useRef<number | null>(null);
 
   const add = useAddDatasetMedia();
+  const remove = useRemoveDatasetMedia();
   const selectAll = useComposeCandidateIds(datasetId);
   const release = useReleaseComposeModel();
   const releaseRef = useRef(release);
   releaseRef.current = release;
+
+  const members = useDatasetMediaIds(datasetId);
+  const baseIds = useMemo(
+    () => new Set(members.data?.ids ?? []),
+    [members.data],
+  );
+  // Nothing is asked of the server before the starting selection is known:
+  // a grid and a projection computed against an empty pick would only be
+  // thrown away one render later.
+  const ready = members.isSuccess;
+
+  useEffect(() => {
+    if (started.current || !members.data) return;
+    started.current = true;
+    setPicked(members.data.ids);
+  }, [members.data]);
 
   const debouncedSearch = useDebounced(search, DEBOUNCE_MS);
   const debouncedPicked = useDebounced(picked, DEBOUNCE_MS);
@@ -246,13 +268,13 @@ export function DatasetComposerModal({
     ],
   );
 
-  const candidates = useDatasetCandidates(datasetId, params, true);
+  const candidates = useDatasetCandidates(datasetId, params, ready);
 
   const preview = useComposePreview(
     datasetId,
     debouncedPicked,
     metric || "",
-    true,
+    ready,
   );
 
   const data = candidates.data;
@@ -309,9 +331,39 @@ export function DatasetComposerModal({
       },
     });
 
+  // What the picker saves is the *difference* between the selection and the
+  // dataset it opened on: the ticks that were not there are linked, the ones
+  // that were taken back are unlinked (the files themselves are kept).
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const toAdd = useMemo(
+    () => picked.filter((id) => !baseIds.has(id)),
+    [picked, baseIds],
+  );
+  const toRemove = useMemo(
+    () => [...baseIds].filter((id) => !pickedSet.has(id)),
+    [baseIds, pickedSet],
+  );
+  const pending = add.isPending || remove.isPending;
+
   const confirm = () => {
-    if (picked.length === 0) return;
-    add.mutate({ id: datasetId, media_ids: picked }, { onSuccess: onClose });
+    if (!toAdd.length && !toRemove.length) return;
+    // One write at a time: each invalidates the composer's cached corpus
+    // server-side, and the second must run against the first one's result.
+    const unlink = () =>
+      toRemove.length
+        ? remove.mutate(
+            { id: datasetId, media_ids: toRemove },
+            { onSuccess: onClose },
+          )
+        : onClose();
+    if (toAdd.length) {
+      add.mutate(
+        { id: datasetId, media_ids: toAdd },
+        { onSuccess: unlink },
+      );
+      return;
+    }
+    unlink();
   };
 
   // Escape dismisses the topmost overlay: the comparator owns the key while
@@ -331,6 +383,9 @@ export function DatasetComposerModal({
   }, [onClose, compare, zoomed]);
 
   const total = data?.total ?? 0;
+  // The grid pages through the dataset's own media too (ticked and locked),
+  // but they are not candidates: the counter and "Select all" ignore them.
+  const addable = Math.max(0, total - (data?.members ?? 0));
   const pageCount = Math.max(1, Math.ceil(total / PAGE));
   const semanticOff = data ? !data.semantic_available : false;
 
@@ -503,22 +558,23 @@ export function DatasetComposerModal({
               <div style={{ flex: 1 }} />
               <button
                 onClick={selectAllFiltered}
-                disabled={total === 0 || allPicked || selectAll.isPending}
+                disabled={addable === 0 || allPicked || selectAll.isPending}
                 title="Select every candidate passing the current filters (all pages)"
                 style={{
                   ...pagerButton,
                   fontSize: 11,
                   color:
-                    total === 0 || allPicked
+                    addable === 0 || allPicked
                       ? colors.textFaint
                       : colors.textSecondary,
-                  cursor: total === 0 || allPicked ? "default" : "pointer",
+                  cursor: addable === 0 || allPicked ? "default" : "pointer",
                 }}
               >
-                {allPicked ? "✓ All selected" : `☑ Select all (${total})`}
+                {allPicked ? "✓ All selected" : `☑ Select all (${addable})`}
               </button>
               <span style={counter}>
-                {total} / {data?.pool ?? 0} candidates
+                {addable} / {data?.pool ?? 0} candidates
+                {data?.members ? ` · ${data.members} in the dataset` : ""}
               </span>
             </div>
 
@@ -642,17 +698,22 @@ export function DatasetComposerModal({
           </button>
           <button
             onClick={confirm}
-            disabled={picked.length === 0 || add.isPending}
+            disabled={(!toAdd.length && !toRemove.length) || pending}
             style={{
               ...confirmButton,
-              background: picked.length ? colors.accent : colors.borderControl,
-              color: picked.length ? colors.onAccent : colors.textFaint,
-              cursor: picked.length ? "pointer" : "default",
+              background:
+                toAdd.length || toRemove.length
+                  ? colors.accent
+                  : colors.borderControl,
+              color:
+                toAdd.length || toRemove.length
+                  ? colors.onAccent
+                  : colors.textFaint,
+              cursor:
+                toAdd.length || toRemove.length ? "pointer" : "default",
             }}
           >
-            {picked.length
-              ? `Add ${picked.length} to the dataset`
-              : "Add to the dataset"}
+            {applyLabel(toAdd.length, toRemove.length)}
           </button>
         </div>
       </div>
@@ -714,6 +775,14 @@ export function DatasetComposerModal({
       )}
     </div>
   );
+}
+
+/** Label of the apply button — it both links and unlinks. */
+function applyLabel(added: number, removed: number): string {
+  if (added && removed) return `Apply · +${added} / −${removed}`;
+  if (added) return `Add ${added} to the dataset`;
+  if (removed) return `Remove ${removed} from the dataset`;
+  return "Nothing to apply";
 }
 
 function subtitleOf(card: ComposeCandidate): string {

@@ -560,14 +560,18 @@ export interface ComposeCandidate extends MediaGridCard {
   gain: number;
   near_dup: NearDup | null;
   in_gap: boolean;
+  /** Already linked to the dataset: the card is ticked and locked. */
+  in_dataset: boolean;
   /** Map point in the coverage viewBox, null when never embedded. */
   xy: [number, number] | null;
   metric: string;
 }
 
 export interface ComposeCandidatesPage {
-  /** How many candidates pass the filters (the grid pages through them). */
+  /** How many rows the grid pages through — candidates *and* members. */
   total: number;
+  /** How many of those rows are media the dataset already holds. */
+  members: number;
   /** How many candidates exist before any filter. */
   pool: number;
   /**
