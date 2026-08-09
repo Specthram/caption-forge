@@ -170,7 +170,7 @@ class TestPlaceCrop:
     def test_replace_inherits_the_parent_hidden_and_repeats(self, crop_ref):
         """The crop takes the parent's place, deploy settings included."""
         dataset_id, media_id = crop_ref
-        store.set_media_repeats(dataset_id, media_id, 3)
+        store.set_media_repeats_bulk(dataset_id, {media_id: 3})
         store.set_media_hidden(dataset_id, media_id, True)
         crop_id = store.create_crop(media_id, RECT)
 

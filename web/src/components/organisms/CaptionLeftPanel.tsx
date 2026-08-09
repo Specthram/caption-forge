@@ -18,6 +18,7 @@ import {
   useDatasets,
   useDeletePrompt,
   useDeploy,
+  useDeployStatus,
   useGenerate,
   useGroundingEnabled,
   useLoadProfile,
@@ -33,12 +34,12 @@ import {
   useUpdateDataset,
 } from "../../api/hooks";
 import type { JobSnapshot } from "../../api/types";
-import { colors, font } from "../../design/tokens";
+import { colors, deployColor, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobList, useJobsStore } from "../../store/jobsStore";
 import { api } from "../../api/client";
-import { Button, Label, Spinner } from "../atoms";
+import { Button, Dot, Label, Spinner } from "../atoms";
 import { ProfileSelector } from "./ProfileSelector";
 
 /**
@@ -714,6 +715,7 @@ export function CaptionLeftPanel() {
       </Section>
 
       <Section title="Deploy">
+        <DeployShortcut datasetId={datasetId} captionType={captionType} />
         <div style={{ display: "flex", gap: 8 }}>
           <Button
             block
@@ -868,6 +870,60 @@ function Section({
     <div style={{ marginBottom: 22 }}>
       <Label>{title}</Label>
       {children}
+    </div>
+  );
+}
+
+/**
+ * Where this dataset stands with its folder, and how big the write is.
+ *
+ * The estimate is the Balance solver's answer, not a headcount: repeats are
+ * what a deploy materialises, so "22 → 37 imgs" is the number that matters
+ * — and the gap between the two is worth seeing before pressing Deploy.
+ */
+function DeployShortcut({
+  datasetId,
+  captionType,
+}: {
+  datasetId: number | null;
+  captionType: string;
+}) {
+  const status = useDeployStatus(datasetId, captionType);
+  const data = status.data;
+  if (datasetId == null || !data) return null;
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 7,
+        marginBottom: 8,
+        fontSize: 10.5,
+        color: colors.textMuted,
+      }}
+    >
+      <Dot color={deployColor(data.status)} />
+      <span
+        title={data.folder ?? "No deploy folder configured"}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          fontFamily: font.mono,
+          fontSize: 10,
+          color: colors.textFaint,
+        }}
+      >
+        {data.folder ?? "no folder"}
+      </span>
+      <span
+        title={`${data.excluded} media left out — the Balance solver's repeats are applied`}
+        style={{ fontFamily: font.mono, color: colors.text }}
+      >
+        {data.media} → {data.files} imgs
+      </span>
     </div>
   );
 }

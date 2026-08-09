@@ -53,8 +53,9 @@ Then:
 4. **Datasets → Balance** — describe the dataset as a tree of tag families,
    give each a target, and let the solver work out how often every media has
    to be shown.
-5. **Deploy** — mirror the finished dataset into your training folder,
-   resized on the way out, repeats materialised, only rewriting what changed.
+5. **Deploy** — add the finished dataset to the deploy list and sync it into
+   your training folder: resized on the way out, repeats materialised as
+   kohya folders or flat copies, only rewriting what changed.
 
 Everything lives in one SQLite database under `database/`. Your media files are
 referenced in place — never copied, never modified.

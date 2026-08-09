@@ -193,6 +193,14 @@ def _scenario(store_db, monkeypatch, tmp_path):
     }
 
 
+@pytest.fixture(autouse=True)
+def _flat_layout(scenario):
+    """Assert on flat paths; the repeat-folder layout is covered elsewhere."""
+    store.set_deploy_target(
+        scenario["dataset_id"], layout=deploy.LAYOUT_COPIES
+    )
+
+
 def _item(clip_id: int, scenario: dict, resolution: int = 0) -> dict:
     """Return the deploy item the routes build for a clip."""
     spec = store.clip_spec(clip_id)
@@ -200,6 +208,10 @@ def _item(clip_id: int, scenario: dict, resolution: int = 0) -> dict:
         "key": str(clip_id),
         "path": store.effective_file(clip_id),
         "ext": "txt",
+        "caption": storage.read_caption(
+            scenario["dataset_id"], str(clip_id), "txt"
+        )
+        or "a test pattern",
         "hidden": False,
         "sha256": store.get_clip(clip_id)["sha256"],
         "file_ext": deploy.deployed_ext("mp4", True, resolution, True),
@@ -394,6 +406,7 @@ class TestDeployAPlainVideo:
             "key": str(scenario["media_id"]),
             "path": media["eff_path"],
             "ext": "txt",
+            "caption": "a moving square",
             "hidden": False,
             "sha256": media["sha256"],
             "file_ext": deploy.deployed_ext("mp4", True, resolution),

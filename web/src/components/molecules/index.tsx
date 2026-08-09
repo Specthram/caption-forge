@@ -127,38 +127,6 @@ export function TagChip({
   );
 }
 
-export function RepeatsStepper({
-  value,
-  onChange,
-}: {
-  value: number;
-  onChange: (value: number) => void;
-}) {
-  const step = (delta: number) => onChange(Math.max(1, value + delta));
-  const btn = {
-    width: 22,
-    height: 22,
-    borderRadius: 5,
-    border: `1px solid ${colors.borderControl}`,
-    background: colors.raised,
-    color: colors.text,
-    cursor: "pointer",
-  } as const;
-  return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-      <button style={btn} onClick={() => step(-1)}>
-        −
-      </button>
-      <span style={{ fontFamily: font.mono, minWidth: 14, textAlign: "center" }}>
-        {value}
-      </span>
-      <button style={btn} onClick={() => step(1)}>
-        +
-      </button>
-    </span>
-  );
-}
-
 export function NavItem({
   icon,
   label,

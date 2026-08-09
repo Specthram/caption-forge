@@ -16,7 +16,6 @@ from server.runners import generate as generate_runner
 from server.schemas import (
     GenerateBody,
     HiddenBody,
-    RepeatsBody,
     ReplaceCaptionsBody,
     SaveCaptionBody,
     SelectRevisionBody,
@@ -380,13 +379,6 @@ def select_revision(
     )
     text = storage.select_revision(dataset_id, key, caption_type, selection)
     return {"caption": text}
-
-
-@router.post("/media/{key}/repeats")
-def set_repeats(key: str, dataset_id: int, body: RepeatsBody) -> dict:
-    """Set a media's deploy repeat count within the dataset."""
-    storage.set_media_repeats(dataset_id, key, body.repeats)
-    return {"repeats": storage.media_repeats(dataset_id, key)}
 
 
 @router.post("/media/{key}/hidden")

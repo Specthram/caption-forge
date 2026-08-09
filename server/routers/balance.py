@@ -1,52 +1,71 @@
-"""Balance routes: the word-group distribution of a dataset's captions.
+"""Balance routes: the family distribution of a dataset, and its solver.
 
-Three thin adapters over :mod:`src.caption_balance`: the dataset's word
-groups (read/write), the live distribution the donut and legend render, and
-one paged screen of the media behind a selected bucket. Everything here is a
-plain synchronous read — no model, no GPU, so no job.
+Four thin adapters over :mod:`src.balance`: the dataset's family tree
+(read/write), the solver settings, the live distribution the sunburst and
+legend render, and one paged screen of the media behind a selected family.
+Everything here is a plain synchronous read — no model, no GPU, so no job.
+
+Reading the distribution also *writes*: the solver's repeat counts are
+persisted on the dataset so a deploy can materialise them without recomputing
+anything. The grid reads the same distribution without persisting, so one
+render of the tab never writes twice.
 """
 
 from fastapi import APIRouter
 
 from server.routers import clips, crops
-from server.schemas import BalanceGroupsBody
-from src import caption_balance
+from server.schemas import BalanceGroupsBody, BalanceSettingsBody
+from src import balance
 from src import quality
 from src import sqlite_store as store
 from src import storage
 
 router = APIRouter(prefix="/api/balance", tags=["balance"])
 
+#: How many family labels a tile shows before it stops (the deepest win).
+MAX_TILE_CHIPS = 3
+
 
 @router.get("/groups")
 def get_groups(dataset_id: int) -> dict:
-    """Return the word groups saved with a dataset."""
+    """Return the family tree saved with a dataset."""
     return {
-        "groups": caption_balance.normalize_groups(
-            store.get_balance_groups(dataset_id)
+        "tree": balance.normalize_tree(
+            store.get_tag_balance_groups(dataset_id)
         )
     }
 
 
 @router.put("/groups")
 def put_groups(body: BalanceGroupsBody) -> dict:
-    """Replace a dataset's word groups with the ones the panel holds."""
-    groups = caption_balance.normalize_groups(body.groups)
-    store.set_balance_groups(body.dataset_id, groups)
-    return {"groups": groups}
+    """Replace a dataset's family tree with the one the panel holds."""
+    tree = balance.normalize_tree(body.tree)
+    store.set_tag_balance_groups(body.dataset_id, tree)
+    return {"tree": tree}
+
+
+@router.put("/settings")
+def put_settings(body: BalanceSettingsBody) -> dict:
+    """Replace a dataset's solver settings; return them as stored."""
+    store.set_balance_settings(
+        body.dataset_id, body.tolerance, body.max_repeats
+    )
+    return store.get_balance_settings(body.dataset_id)
 
 
 @router.get("/distribution")
-def get_distribution(
-    dataset_id: int, caption_type: str, include_hidden: bool = False
-) -> dict:
-    """Return the dataset's spread across its groups (no media ids)."""
-    data = caption_balance.distribution(
-        dataset_id, caption_type, include_hidden=include_hidden
-    )
-    data["buckets"] = [
-        {key: value for key, value in bucket.items() if key != "media_ids"}
-        for bucket in data["buckets"]
+def get_distribution(dataset_id: int, include_hidden: bool = False) -> dict:
+    """Return the dataset's spread across its families (no media ids)."""
+    data = balance.distribution(dataset_id, include_hidden=include_hidden)
+    data.pop("no_match_media_ids", None)
+    data.pop("repeats", None)
+    data["nodes"] = [
+        {
+            key: value
+            for key, value in node.items()
+            if key not in ("media_ids", "pool_ids")
+        }
+        for node in data["nodes"]
     ]
     return data
 
@@ -54,31 +73,25 @@ def get_distribution(
 @router.get("/grid")
 def get_grid(
     dataset_id: int,
-    caption_type: str,
-    bucket: str = "",
+    node: str = "",
     include_hidden: bool = False,
     offset: int = 0,
     limit: int = 40,
     quality_metric: str | None = None,
 ) -> dict:
-    """Return one paged screen of the media of a bucket (or of them all).
+    """Return one paged screen of the media of a family (or of them all).
 
-    The bucket is resolved server-side from the same distribution the donut
-    shows, so the client never has to ship a media-id list back.
+    The family is resolved server-side from the same distribution the
+    sunburst shows, so the client never has to ship a media-id list back.
     """
-    data = caption_balance.distribution(
-        dataset_id, caption_type, include_hidden=include_hidden
+    data = balance.distribution(
+        dataset_id, include_hidden=include_hidden, persist=False
     )
-    buckets = {item["key"]: item for item in data["buckets"]}
-    selected = buckets.get(bucket) if bucket else None
-    if bucket and selected is None:
-        # The selection named a combination the edits just dissolved.
+    rows = {row["id"]: row for row in data["nodes"]}
+    media_filter, stale = _selection(node, rows, data)
+    if stale:
+        # The selection named a family the edits just removed.
         return {"total": 0, "items": [], "stale": True}
-    media_filter = (
-        selected["media_ids"]
-        if selected is not None
-        else _all_media_ids(data["buckets"])
-    )
     total = storage.count_media(dataset_id, media_id_filter=media_filter)
     page = storage.list_media_page(
         dataset_id,
@@ -87,35 +100,52 @@ def get_grid(
         quality_metric_selected=quality_metric,
         media_id_filter=media_filter,
     )
-    chips = _chips_by_media(data["buckets"], data["groups"])
+    chips = _chips_by_media(data["nodes"])
+    repeats = data["repeats"]
     return {
         "total": total,
-        "items": [_card(item, chips) for item in page],
+        "items": [_card(item, chips, repeats) for item in page],
         "stale": False,
     }
 
 
-def _all_media_ids(buckets) -> list:
-    """Return every media id the distribution counted."""
-    return [media_id for bucket in buckets for media_id in bucket["media_ids"]]
+def _selection(node: str, rows: dict, data: dict):
+    """Return ``(media_id_filter, stale)`` for the selected family.
 
-
-def _chips_by_media(buckets, groups) -> dict:
-    """Return ``{media_id: [{group_id, label}]}`` — a tile's group chips."""
-    labels = {group["id"]: group["label"] for group in groups}
-    chips: dict = {}
-    for bucket in buckets:
-        entries = [
-            {"group_id": group_id, "label": labels.get(group_id) or "untitled"}
-            for group_id in bucket["group_ids"]
+    Two shapes of key: a node id, and ``none`` — what no root family
+    matched.
+    """
+    if not node:
+        every = [
+            media_id for row in rows.values() for media_id in row["media_ids"]
         ]
-        for media_id in bucket["media_ids"]:
-            chips[media_id] = entries
+        return every + data["no_match_media_ids"], False
+    if node == balance.NO_MATCH_KEY:
+        return data["no_match_media_ids"], False
+    row = rows.get(node)
+    if row is None:
+        return [], True
+    return row["media_ids"], False
+
+
+def _chips_by_media(nodes) -> dict:
+    """Return ``{media_id: [{node_id, label}]}`` — a tile's family chips.
+
+    Deepest families first: a media of ``woman / portrait / smiling`` is
+    better described by ``smiling`` than by ``woman`` when the tile only has
+    room for a few chips.
+    """
+    chips: dict = {}
+    for node in sorted(nodes, key=lambda row: -row["depth"]):
+        for media_id in node["media_ids"]:
+            entries = chips.setdefault(media_id, [])
+            if len(entries) < MAX_TILE_CHIPS:
+                entries.append({"node_id": node["id"], "label": node["label"]})
     return chips
 
 
-def _card(item, chips) -> dict:
-    """Assemble one Balance tile from a media dict and its group chips."""
+def _card(item, chips, repeats) -> dict:
+    """Assemble one Balance tile from a media dict and its family chips."""
     key = item["key"]
     return {
         "key": key,
@@ -129,6 +159,7 @@ def _card(item, chips) -> dict:
             item["quality_metric"], item["quality_score"]
         ),
         "groups": chips.get(int(key), []),
+        "repeats": repeats.get(int(key), 1),
         "crop": crops.crop_card(item),
         "clip": clips.clip_card(item),
     }

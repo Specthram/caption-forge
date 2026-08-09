@@ -1,32 +1,44 @@
 """Dataset deployment for the SQLite storage mode.
 
-Deploying mirrors a dataset to disk for training: every *visible* media is
-copied into ``<deploy_root>/<deploy_name>/`` (folder name defaults to the
-dataset name) beside a ``<stem>.txt`` caption, and stale files (hidden/removed
-media, leftover captions) are pruned. A ``repeats`` count above one copies the
-media that many times (``<hash>``, ``<hash>_1``…, each with its caption).
+Syncing mirrors a dataset to disk for training: every media that survives
+:func:`skip_reason` is written beside a ``<stem>.txt`` caption, and everything
+else in the folders the dataset owns is pruned. Sources are never touched, so
+a synced folder is always disposable.
 
-Deployment is *differential*: a copy already present with the wanted caption is
-left alone, so a redeploy writes only what changed. Scope: one media
+Where the files land is decided in exactly one place — :func:`resolve_target`
+plus :func:`placements` — and the writer, the status check, the differential
+plan (:func:`dataset_plan`) and the prune all read it, so they cannot drift
+apart. A dataset's *target* is a relative path typed under the global deploy
+root: its last segment (the **leaf**) names the dataset's folder(s), the rest
+(the **parent**) is created under the root as-is. Two layouts share that rule:
+``folders`` writes the media once into a kohya ``<n>_<leaf>/`` folder naming
+its repeat count, ``copies`` duplicates the file inside a single ``<leaf>/``
+folder. The choice is per dataset — it describes the trainer that dataset is
+being fed to.
+
+Deployment is *differential*: a copy already present with the wanted caption
+is left alone, so a re-sync writes only what changed. Scope: one media
 (:func:`deploy_media` / :func:`undeploy_media`) or the whole dataset
-(:func:`undeploy_dataset`).
+(:func:`deploy_dataset` / :func:`undeploy_dataset`).
 
-The caption is the media's *active* type (per-image override, else the
-gallery-wide type) at its effective revision, trigger-word prefix prepended —
-always ``.txt`` regardless of the caption type's extension.
+The caption is the dataset's deploy type at its effective revision, trigger-
+word prefix prepended — always written as ``.txt`` whatever the caption
+type's own extension. The repeat counts come from the Balance solver as
+stored on the dataset; nothing here recomputes them.
 
-Sync state is derived live by diffing the folder against the DB, so it's
+Sync state is derived live by diffing the folders against the DB, so it's
 correct after a refresh/restart with no stored state. Each media (and the
 dataset) carries one of:
 
-* ``RED`` — not deployed at all (no image file in the folder);
-* ``ORANGE`` — deployed but out of date (caption differs from what is saved);
-* ``GREEN`` — deployed and up to date;
-* ``WHITE`` — hidden (excluded from deployment);
-* ``NONE`` — no deploy folder configured, so there is nothing to compare.
+* ``RED`` — not synced at all (no image file in the folders);
+* ``ORANGE`` — synced but out of date (caption differs, a copy is missing,
+  or a stray copy the next sync will prune is still there);
+* ``GREEN`` — synced and up to date;
+* ``WHITE`` — excluded from the sync (hidden, or solved to zero repeats);
+* ``NONE`` — no deploy root configured, so there is nothing to compare.
 """
 
-import os
+import re
 import shutil
 from pathlib import Path
 
@@ -50,17 +62,34 @@ _BADGE_EMOJI = {
     NONE: "",
 }
 
-# Characters not allowed in a Windows path component, replaced by "_" so a
-# dataset name always maps to a valid sub-folder.
-_UNSAFE_NAME_CHARS = '<>:"/\\|?*'
+# How a repeat count is written to disk (see :func:`placements`). "folders"
+# is the kohya convention — one ``20_<leaf>/`` folder per count, the media
+# written once; "copies" duplicates the file itself inside one flat folder.
+LAYOUT_FOLDERS = "folders"
+LAYOUT_COPIES = "copies"
+LAYOUTS = (LAYOUT_FOLDERS, LAYOUT_COPIES)
 
+#: What the sibling folder holding silent videos ends on.
+NOAUDIO_SUFFIX = "_NOAUDIO"
 
-def _sanitize_name(name: str) -> str:
-    """Return a dataset name reduced to a safe single path component."""
-    cleaned = "".join(
-        "_" if ch in _UNSAFE_NAME_CHARS else ch for ch in (name or "").strip()
-    )
-    return cleaned.rstrip(". ") or "dataset"
+# Why a media the dataset holds is not written out. Reported per sync so
+# the panel can say what it left behind, and where to go fix it.
+SKIP_HIDDEN = "hidden"
+SKIP_MISSING = "missing"
+SKIP_NO_CAPTION = "no_caption"
+SKIP_EXCLUDED = "excluded"
+SKIP_FPS = "fps"
+
+# Everything a path segment may not hold, slugified to "-". Windows forbids
+# most of it; the rest is kept out so a folder name a human typed stays one
+# they can read back.
+_UNSAFE_SEGMENT_CHARS = re.compile(r"[^A-Za-z0-9._ -]+")
+
+#: A target segment naming a parent directory — never followed.
+_PARENT_SEGMENT = ".."
+
+#: How deep under the root an orphan scan walks looking for stray folders.
+_ORPHAN_DEPTH = 4
 
 
 def deploy_root() -> Path | None:
@@ -68,13 +97,52 @@ def deploy_root() -> Path | None:
     return get_deploy_dir()
 
 
-def dataset_deploy_dir(dataset_id: int) -> Path | None:
-    """Return a dataset's deploy folder, or None when unavailable.
+def resolve_target(raw: str, fallback: str) -> dict:
+    r"""Return a typed target resolved into ``{parent, leaf, rejected}``.
 
-    The folder is ``<deploy_root>/<deploy_name>/`` where ``deploy_name`` is
-    the dataset's configured deploy folder name, falling back to the dataset
-    name when unset; None is returned when no deploy root is configured or
-    the dataset does not exist.
+    The one place the target grammar lives (see ``FOLDER-SPEC.md``):
+    ``\`` is normalized to ``/``; ``..`` segments and absolute paths are
+    dropped — ``rejected`` says so, and the cleaned path is used anyway
+    rather than the sync refusing to run; each segment is trimmed and its
+    invalid characters slugified to ``-``. An empty target falls back to the
+    dataset name, so a dataset always resolves somewhere.
+
+    The last segment is the ``leaf`` — it names the folder(s) the dataset
+    writes — and everything before it is the ``parent``, created under the
+    root as typed.
+    """
+    source = str(raw or "").replace("\\", "/")
+    rejected = bool(
+        re.search(r"(^|/)\.\.(/|$)", source)
+        or re.match(r"^([A-Za-z]:)?/", source)
+    )
+    segments = [
+        _UNSAFE_SEGMENT_CHARS.sub("-", segment.strip()).strip(". ")
+        for segment in source.split("/")
+        if segment.strip() and segment.strip() != _PARENT_SEGMENT
+    ]
+    segments = [segment for segment in segments if segment]
+    if not segments:
+        clean = _UNSAFE_SEGMENT_CHARS.sub("-", str(fallback or "").strip())
+        return {
+            "parent": "",
+            "leaf": clean.strip(". ") or "dataset",
+            "rejected": rejected,
+        }
+    return {
+        "parent": "/".join(segments[:-1]),
+        "leaf": segments[-1],
+        "rejected": rejected,
+    }
+
+
+def dataset_target(dataset_id: int) -> dict | None:
+    """Return everything a write needs to place a dataset's files.
+
+    ``{root, parent, leaf, rejected, layout, parent_dir}`` — ``parent_dir``
+    is ``root/parent``, the folder the ``<n>_<leaf>`` siblings are created
+    in. None when no deploy root is configured or the dataset is gone: there
+    is nowhere to write, and nothing to compare against.
     """
     root = deploy_root()
     if root is None:
@@ -82,22 +150,76 @@ def dataset_deploy_dir(dataset_id: int) -> Path | None:
     dataset = store.get_dataset(dataset_id)
     if dataset is None:
         return None
-    return root / _sanitize_name(dataset["deploy_name"] or dataset["name"])
+    resolved = resolve_target(dataset["deploy_name"] or "", dataset["name"])
+    parent = resolved["parent"]
+    return {
+        **resolved,
+        "root": root,
+        "layout": _layout(dataset),
+        "parent_dir": (root / parent) if parent else root,
+    }
 
 
-def _noaudio_dir(main_dir: Path) -> Path:
-    """Return the ``_NOAUDIO`` sibling folder of a dataset's deploy dir."""
-    return main_dir.with_name(main_dir.name + "_NOAUDIO")
+def _layout(dataset) -> str:
+    """Return a dataset row's repeats layout, defaulting to kohya folders."""
+    try:
+        raw = dataset["deploy_layout"]
+    except (KeyError, IndexError):
+        return LAYOUT_FOLDERS
+    return raw if raw in LAYOUTS else LAYOUT_FOLDERS
 
 
-def noaudio_deploy_dir(dataset_id: int) -> Path | None:
-    """Return a dataset's ``_NOAUDIO`` deploy folder, or None when unavailable.
+def dataset_layout(dataset_id: int) -> str:
+    """Return how one dataset's repeat counts are written on disk."""
+    dataset = store.get_dataset(dataset_id)
+    return LAYOUT_FOLDERS if dataset is None else _layout(dataset)
 
-    The sibling of :func:`dataset_deploy_dir` that a split deploy fills with
-    the dataset's silent videos.
+
+def dataset_dirs(dataset_id: int) -> list:
+    """Return the folders a dataset owns on disk right now.
+
+    Every ``<n>_<leaf>``/``<leaf>`` sibling and their ``_NOAUDIO`` twins that
+    actually exist under the target's parent — the whole surface a sync owns,
+    is allowed to prune, and an undeploy deletes. Layout-agnostic on purpose:
+    switching a dataset from repeat folders to flat copies must clean up what
+    the other layout left behind.
     """
-    main = dataset_deploy_dir(dataset_id)
-    return None if main is None else _noaudio_dir(main)
+    target = dataset_target(dataset_id)
+    if target is None:
+        return []
+    return owned_dirs(target["parent_dir"], target["leaf"])
+
+
+def owned_dirs(parent_dir: Path, leaf: str) -> list:
+    """Return the sub-folders of ``parent_dir`` belonging to ``leaf``.
+
+    ``<leaf>``, ``<leaf>_NOAUDIO`` and every ``<n>_`` prefixed form of the
+    two. Matched by name rather than listed from the wanted set so a folder
+    left by a lowered repeat count is still recognised as ours — which is
+    what lets the prune reach it.
+    """
+    if not parent_dir.is_dir():
+        return []
+    names = {leaf.casefold(), (leaf + NOAUDIO_SUFFIX).casefold()}
+    found = []
+    for child in sorted(parent_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        name = child.name.casefold()
+        head, _, rest = name.partition("_")
+        if name in names or (head.isdigit() and rest in names):
+            found.append(child)
+    return found
+
+
+def repeat_dir_name(repeats: int, leaf: str) -> str:
+    """Return the kohya folder a media with ``repeats`` copies sits in."""
+    return f"{repeats}_{leaf}"
+
+
+def _noaudio_leaf(leaf: str) -> str:
+    """Return the leaf silent videos are written under when split is on."""
+    return leaf + NOAUDIO_SUFFIX
 
 
 def deploy_split_audio(dataset_id: int) -> bool:
@@ -109,6 +231,22 @@ def deploy_split_audio(dataset_id: int) -> bool:
         return bool(dataset["deploy_split_audio"])
     except (KeyError, IndexError):
         return False
+
+
+def deploy_prune(dataset_id: int) -> bool:
+    """Return whether a sync deletes what no longer belongs in the folders.
+
+    On by default: a synced folder is a mirror, and a mirror that keeps
+    what the dataset dropped is not one. Turning it off makes a sync purely
+    additive — for a folder something else also writes into.
+    """
+    dataset = store.get_dataset(dataset_id)
+    if dataset is None:
+        return True
+    try:
+        return bool(dataset["deploy_prune"])
+    except (KeyError, IndexError):
+        return True
 
 
 def _video_has_audio(item: dict) -> bool:
@@ -131,15 +269,15 @@ def _video_has_audio(item: dict) -> bool:
     return bool(clips.probe(path).get("has_audio", True))
 
 
-def _target_dir(main_dir: Path, item: dict, split: bool) -> Path:
-    """Return the folder an item deploys into (main, or ``_NOAUDIO``).
+def _item_leaf(leaf: str, item: dict, split: bool) -> str:
+    """Return the leaf an item writes under (the main one, or ``_NOAUDIO``).
 
     Only silent videos are diverted, and only when ``split`` is on; images
-    and videos that carry audio always stay in the main folder.
+    and videos that carry audio always stay under the main leaf.
     """
     if split and item.get("is_video") and not _video_has_audio(item):
-        return _noaudio_dir(main_dir)
-    return main_dir
+        return _noaudio_leaf(leaf)
+    return leaf
 
 
 def dataset_deploy_resolution(dataset_id: int) -> int:
@@ -177,11 +315,11 @@ def deployed_ext(
 def _copy_stem(sha256: str, index: int) -> str:
     """Return the filename stem of a media's ``index``-th deployed copy.
 
-    The first copy keeps the plain hash stem; each extra repeat gets a
-    ``_<index>`` suffix (``<hash>_1``, ``<hash>_2``...), so a repeat count of
-    3 deploys ``<hash>``, ``<hash>_1`` and ``<hash>_2``.
+    The first copy keeps the plain hash stem; each extra repeat is numbered
+    from two, the way a human counts copies — a repeat count of 3 deploys
+    ``<hash>``, ``<hash>_2`` and ``<hash>_3``.
     """
-    return sha256 if index == 0 else f"{sha256}_{index}"
+    return sha256 if index == 0 else f"{sha256}_{index + 1}"
 
 
 def _image_name(sha256: str, file_ext: str, index: int = 0) -> str:
@@ -200,10 +338,54 @@ def _caption_name(sha256: str, index: int = 0) -> str:
     return f"{_copy_stem(sha256, index)}.txt"
 
 
+def placements(
+    parent_dir: Path, leaf: str, item: dict, repeats: int, layout: str
+) -> list:
+    """Return ``[(folder, image name, caption name)]`` — one entry per copy.
+
+    The single place either layout is spelled out, so the writer, the status
+    check, the differential plan and the prune all agree on where a media's
+    files belong by construction rather than by three parallel rules:
+
+    * ``folders`` groups the media by repeat count into ``20_<leaf>/``
+      siblings at the root of ``parent_dir`` — the trainer reads the count
+      off the folder name and the media is written once;
+    * ``copies`` writes the media ``repeats`` times side by side inside
+      ``<leaf>/``, each copy with its own sidecar.
+
+    A repeat count of zero returns nothing at all: the media is out of the
+    train set, and everything it may have left behind is pruned.
+    """
+    if repeats <= 0:
+        return []
+    sha256 = item["sha256"]
+    file_ext = item.get("file_ext", "")
+    if layout == LAYOUT_FOLDERS:
+        folder = parent_dir / repeat_dir_name(repeats, leaf)
+        return [(folder, _image_name(sha256, file_ext), _caption_name(sha256))]
+    folder = parent_dir / leaf
+    return [
+        (
+            folder,
+            _image_name(sha256, file_ext, index),
+            _caption_name(sha256, index),
+        )
+        for index in range(repeats)
+    ]
+
+
 def _repeats(item_repeats) -> int:
-    """Return a sanitized repeat count (always at least one copy)."""
+    """Return a sanitized repeat count.
+
+    Zero is a real answer, not a missing one: the Balance solver drops a
+    media out of the train set that way, and a sync then writes none of
+    its copies and prunes the ones it left behind. Anything unreadable
+    falls back to a single copy.
+    """
+    if item_repeats is None:
+        return 1
     try:
-        return max(1, int(item_repeats or 1))
+        return max(0, int(item_repeats))
     except (TypeError, ValueError):
         return 1
 
@@ -245,138 +427,238 @@ def image_status(
     found in the ``_NOAUDIO`` folder too. Returns :data:`NONE`/:data:`WHITE`/
     :data:`RED`/:data:`ORANGE`/:data:`GREEN`.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
+    target = dataset_target(dataset_id)
+    if target is None:
         return NONE
-    if hidden:
+    count = _repeats(repeats)
+    if hidden or count == 0:
         return WHITE
     # A silent video may sit in the ``_NOAUDIO`` sibling. The status is
-    # audio-agnostic (never probes): the media is located by where its file
-    # actually is, so a page paint stays a few disk stats, not an ffprobe.
-    image_name = _image_name(sha256, file_ext)
-    dirs = _status_dirs(deploy_dir, is_video)
-    hosts = [folder for folder in dirs if (folder / image_name).exists()]
-    if not hosts:
-        return RED
-    if len(hosts) > 1:
-        # The same media deployed to both folders — a stale leftover.
-        return ORANGE
+    # audio-agnostic (never probes): the media is looked for under both
+    # leaves, so a page paint stays a few disk stats, not an ffprobe.
+    item = {"sha256": sha256, "file_ext": file_ext}
+    layout = target["layout"]
+    parent_dir = target["parent_dir"]
     if wanted is None:
         wanted = _wanted_caption(dataset_id, key, ext)
-    in_sync = _copies_in_sync(
-        hosts[0], wanted, sha256, file_ext, _repeats(repeats)
+    states = []
+    for leaf in _status_leaves(target["leaf"], is_video):
+        spots = placements(parent_dir, leaf, item, count, layout)
+        found = [spot for spot in spots if (spot[0] / spot[1]).is_file()]
+        stray = _strays(parent_dir, leaf, item, count, layout)
+        if not found and not stray:
+            continue
+        states.append(
+            GREEN if _copies_in_sync(spots, wanted) and not stray else ORANGE
+        )
+    if not states:
+        return RED
+    # Written under both leaves at once — one of them is a stale leftover.
+    return GREEN if states == [GREEN] else ORANGE
+
+
+def _strays(
+    parent_dir: Path, leaf: str, item: dict, repeats: int, layout: str
+) -> bool:
+    """Return whether a media left copies where it no longer belongs.
+
+    A lowered repeat count, or a switched layout, leaves files behind that
+    the next sync will prune — until then the media is out of date, and must
+    say so. Bounded on purpose: one extra stat in the flat layout, one
+    listing of the sibling folders in the other, never a full walk.
+    """
+    if layout == LAYOUT_COPIES:
+        extra = _image_name(item["sha256"], item["file_ext"], repeats)
+        return (parent_dir / leaf / extra).is_file()
+    wanted_dir = repeat_dir_name(repeats, leaf) if repeats else ""
+    image_name = _image_name(item["sha256"], item["file_ext"])
+    return any(
+        folder.name != wanted_dir and (folder / image_name).is_file()
+        for folder in owned_dirs(parent_dir, leaf)
     )
-    return GREEN if in_sync else ORANGE
 
 
-def _status_dirs(deploy_dir: Path, is_video: bool) -> list:
-    """Return the folders a media's deployed copy could occupy.
+def _status_leaves(leaf: str, is_video: bool) -> list:
+    """Return the leaves a media's deployed copy could be written under.
 
-    Images only ever land in the main folder; a video could also be in the
-    ``_NOAUDIO`` sibling when the dataset splits by audio.
+    Images only ever land under the main leaf; a video could also be under
+    the ``_NOAUDIO`` sibling when the dataset splits by audio.
     """
     if is_video:
-        return [deploy_dir, _noaudio_dir(deploy_dir)]
-    return [deploy_dir]
+        return [leaf, _noaudio_leaf(leaf)]
+    return [leaf]
 
 
-def _copies_in_sync(
-    deploy_dir: Path,
-    wanted: str,
-    sha256: str,
-    file_ext: str,
-    repeats: int,
-    present=None,
-) -> bool:
-    """Return whether every deployed copy matches the wanted state.
+def _copies_in_sync(spots: list, wanted: str) -> bool:
+    """Return whether every copy a media should have is on disk, current.
 
-    Every copy up to ``repeats`` must exist with the wanted caption text, and
-    no copy beyond that count may linger (repeats was lowered since the last
-    deploy). Deploys write contiguous indices and the prune removes
-    everything beyond, so checking the one next index is enough.
-
-    ``present`` is an optional pre-listed set of the folder's file names
-    (one ``os.listdir`` shared across a whole dataset check) used for the
-    existence tests instead of a disk stat per copy.
+    ``spots`` is what :func:`placements` said the media's files are, so a
+    layout change reads as "nothing is where it belongs" — which is exactly
+    what it is, and what flips the dataset out of date.
     """
-
-    def exists(name: str) -> bool:
-        if present is not None:
-            return name in present
-        return (deploy_dir / name).exists()
-
-    for index in range(repeats):
-        if not exists(_image_name(sha256, file_ext, index)):
+    for folder, image_name, caption_name in spots:
+        if not (folder / image_name).is_file():
             return False
-        deployed = _read_deployed_caption(
-            deploy_dir / _caption_name(sha256, index)
+        if _read_deployed_caption(folder / caption_name) != wanted:
+            return False
+    return True
+
+
+def skip_reason(item: dict) -> str:
+    """Return why a media is left out of a sync, or an empty string.
+
+    The order is the order the user can act on: a hidden media is a choice
+    already made, a missing file cannot be copied, an uncaptioned one would
+    train on nothing, a solver-excluded one is the balance speaking, and a
+    video alias asking for more frames per second than its source holds
+    would have to invent them.
+    """
+    if item.get("hidden"):
+        return SKIP_HIDDEN
+    if item.get("missing") or not item.get("path"):
+        return SKIP_MISSING
+    if _repeats(item.get("repeats", 1)) == 0:
+        return SKIP_EXCLUDED
+    if not str(item.get("caption") or "").strip():
+        return SKIP_NO_CAPTION
+    if _upsampled_clip(item):
+        return SKIP_FPS
+    return ""
+
+
+def _upsampled_clip(item: dict) -> bool:
+    """Return whether a video alias asks for more fps than its source has."""
+    clip = item.get("clip")
+    if not clip:
+        return False
+    target = float(clip.get("fps") or 0)
+    source = float(item.get("source_fps") or 0)
+    return bool(target and source and target > source + 0.01)
+
+
+def with_captions(dataset_id: int, items: list) -> list:
+    """Return the items with their deploy caption resolved on each.
+
+    A caller that already read them in bulk (a page painter, the Deploy view)
+    passes them along and nothing is re-queried; anything else is resolved
+    here, one media at a time. The text is the *body*, without the trigger
+    prefix — that belongs to the write, not to the media.
+    """
+    return [
+        (
+            item
+            if "caption" in item
+            else {
+                **item,
+                "caption": storage.read_caption(
+                    dataset_id, item["key"], item["ext"]
+                ),
+            }
         )
-        if deployed != wanted:
-            return False
-    return not exists(_image_name(sha256, file_ext, repeats))
+        for item in items
+    ]
+
+
+def wanted_files(dataset_id: int, items: list, layout: str = "") -> dict:
+    """Return ``{path: (item, caption path, caption text)}`` for a sync.
+
+    Every file the dataset *should* have on disk, resolved once and reused by
+    the writer, the status, the differential plan and the prune — so the four
+    can never drift apart. Media the sync skips simply contribute nothing.
+    """
+    target = dataset_target(dataset_id)
+    if target is None:
+        return {}
+    items = with_captions(dataset_id, items)
+    layout = layout or target["layout"]
+    split = deploy_split_audio(dataset_id)
+    prefix = store.triggerword_prefix(dataset_id)
+    parent_dir = target["parent_dir"]
+    wanted: dict = {}
+    for item in items:
+        if skip_reason(item):
+            continue
+        leaf = _item_leaf(target["leaf"], item, split)
+        text = f"{prefix}{item.get('caption') or ''}"
+        repeats = _repeats(item.get("repeats", 1))
+        for folder, image_name, caption_name in placements(
+            parent_dir, leaf, item, repeats, layout
+        ):
+            wanted[folder / image_name] = (item, folder / caption_name, text)
+    return wanted
+
+
+def deployed_files(dataset_id: int) -> set:
+    """Return every file currently sitting in a dataset's own folders.
+
+    The whole surface a sync owns and is allowed to prune (see
+    :func:`dataset_dirs`).
+    """
+    found: set = set()
+    for folder in dataset_dirs(dataset_id):
+        found.update(path for path in folder.iterdir() if path.is_file())
+    return found
+
+
+def dataset_plan(dataset_id: int, items: list) -> dict:
+    """Return what a sync would do, without writing anything.
+
+    Returns ``{"missing", "stale", "synced", "pruned", "files", "skipped",
+    "groups"}`` — the differential plan the panel shows before the write:
+    how many files are copied in for the first time, rewritten, left alone
+    and deleted, plus the repeat grouping the layout preview reads.
+    """
+    items = with_captions(dataset_id, items)
+    wanted = wanted_files(dataset_id, items)
+    on_disk = deployed_files(dataset_id)
+    missing = stale = synced = 0
+    for path, (_item, caption_path, text) in wanted.items():
+        if not path.is_file():
+            missing += 1
+        elif _read_deployed_caption(caption_path) != text:
+            stale += 1
+        else:
+            synced += 1
+    keep = set(wanted) | {spot[1] for spot in wanted.values()}
+    skipped: dict = {}
+    for item in items:
+        reason = skip_reason(item)
+        if reason:
+            skipped.setdefault(reason, []).append(item["key"])
+    groups: dict = {}
+    for item in items:
+        if not skip_reason(item):
+            count = _repeats(item.get("repeats", 1))
+            groups[count] = groups.get(count, 0) + 1
+    return {
+        "missing": missing,
+        "stale": stale,
+        "synced": synced,
+        "pruned": len(on_disk - keep) if deploy_prune(dataset_id) else 0,
+        "files": len(wanted),
+        "skipped": skipped,
+        "groups": groups,
+    }
 
 
 def dataset_status(dataset_id: int, items: list, captions=None) -> str:
     """Return the aggregate deployment state of a dataset.
 
     ``items`` is one dict per media (``key``/``ext``/``hidden``/``sha256``/
-    ``file_ext``/``missing``/``repeats``). ``captions`` optionally pre-resolves
-    caption texts (``{key: text}``, no prefix) from a bulk read; a missing key
-    resolves per media. Returns :data:`NONE` (no folder), :data:`RED` (nothing
-    deployed), :data:`GREEN` (all visible up to date, no stray), else
-    :data:`ORANGE` on the first out-of-sync media (no full walk).
+    ``file_ext``/``missing``/``repeats``/``caption``). Returns :data:`NONE`
+    (no deploy root), :data:`RED` (nothing written yet), :data:`GREEN` (every
+    wanted file present and current, nothing stray) or :data:`ORANGE`.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
+    del captions  # the caption rides on the item now
+    if dataset_target(dataset_id) is None:
         return NONE
-    # One folder listing per deploy folder for every per-item existence test
-    # below (a stat per copy adds up on a large dataset). Both the main folder
-    # and the ``_NOAUDIO`` sibling are listed; a missing folder means nothing
-    # is deployed there, same as an empty one.
-    noaudio_dir = _noaudio_dir(deploy_dir)
-    present_by = {
-        deploy_dir: _listdir(deploy_dir),
-        noaudio_dir: _listdir(noaudio_dir),
-    }
-    if not (present_by[deploy_dir] or present_by[noaudio_dir]):
+    on_disk = deployed_files(dataset_id)
+    if not on_disk:
         return RED
-
-    prefix = store.triggerword_prefix(dataset_id)
-    for item in items:
-        image_name = _image_name(item["sha256"], item.get("file_ext", ""))
-        dirs = _status_dirs(deploy_dir, item.get("is_video", False))
-        hosts = [d for d in dirs if image_name in present_by[d]]
-        if item["hidden"] or item.get("missing"):
-            # An excluded media (hidden or missing) must be absent everywhere.
-            if hosts:
-                return ORANGE
-            continue
-        # Present in exactly one folder, and nowhere else (a stray in the
-        # other folder is out of sync just like a missing copy).
-        if len(hosts) != 1:
-            return ORANGE
-        if captions is not None and item["key"] in captions:
-            wanted = f"{prefix}{captions[item['key']]}"
-        else:
-            wanted = _wanted_caption(dataset_id, item["key"], item["ext"])
-        if not _copies_in_sync(
-            hosts[0],
-            wanted,
-            item["sha256"],
-            item.get("file_ext", ""),
-            _repeats(item.get("repeats", 1)),
-            present_by[hosts[0]],
-        ):
-            return ORANGE
+    plan = dataset_plan(dataset_id, items)
+    if plan["missing"] or plan["stale"] or plan["pruned"]:
+        return ORANGE
     return GREEN
-
-
-def _listdir(folder: Path) -> set:
-    """Return the set of file names in ``folder`` (empty when absent)."""
-    try:
-        return set(os.listdir(folder))
-    except OSError:
-        return set()
 
 
 def badge_html(status: str) -> str:
@@ -387,8 +669,112 @@ def badge_html(status: str) -> str:
     return f'<span class="cf-deploy-badge" title="{status}">{emoji}</span>'
 
 
+def collisions() -> list:
+    """Return the deployed datasets that resolve to the very same folders.
+
+    Two datasets sharing a ``parent/leaf`` would write their
+    ``<n>_<leaf>/`` siblings into each other and prune each other's files, so
+    a sync is refused rather than silently merging them. Returns
+    ``[{"path", "datasets": [{"id", "name"}]}]`` — one entry per clashing
+    path, empty when the fleet is sound. Compared case-insensitively: the
+    filesystem this writes to is.
+    """
+    root = deploy_root()
+    if root is None:
+        return []
+    seen: dict = {}
+    for dataset in store.list_deploy_datasets():
+        target = resolve_target(dataset["deploy_name"] or "", dataset["name"])
+        path = "/".join(
+            part for part in (target["parent"], target["leaf"]) if part
+        )
+        seen.setdefault(path.casefold(), (path, []))[1].append(
+            {"id": dataset["id"], "name": dataset["name"]}
+        )
+    return [
+        {"path": path, "datasets": rows}
+        for path, rows in seen.values()
+        if len(rows) > 1
+    ]
+
+
+def collision_of(dataset_id: int) -> dict | None:
+    """Return the clash a dataset is part of, or None when it writes alone."""
+    for clash in collisions():
+        if any(row["id"] == dataset_id for row in clash["datasets"]):
+            return clash
+    return None
+
+
+def orphan_dirs(max_depth: int = _ORPHAN_DEPTH) -> list:
+    """Return folders under the root no deployed dataset claims.
+
+    What an earlier layout, a renamed target or an undeployed dataset left
+    behind: folders holding files that no dataset in the deploy list writes
+    into any more. Reported, never deleted — the root is a place the user
+    also puts things by hand, so the app says what it found and lets them
+    decide. Returns ``[{"path", "name", "files", "bytes"}]``, and stops
+    ``max_depth`` levels down so a deep tree can't turn a page paint into a
+    full disk walk.
+    """
+    root = deploy_root()
+    if root is None or not root.is_dir():
+        return []
+    owned = {
+        str(folder).casefold()
+        for dataset in store.list_deploy_datasets()
+        for folder in dataset_dirs(dataset["id"])
+    }
+    found: list = []
+    _scan_orphans(root, root, owned, max_depth, found)
+    return sorted(found, key=lambda entry: entry["path"])
+
+
+def _scan_orphans(
+    root: Path, folder: Path, owned: set, depth: int, found: list
+) -> None:
+    """Collect unclaimed file-holding folders under ``folder`` into ``found``.
+
+    A folder holding files is a leaf as far as this is concerned: it is
+    either a dataset's, or an orphan — either way there is no reason to walk
+    into it.
+    """
+    if depth <= 0:
+        return
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return
+    for child in children:
+        if not child.is_dir() or str(child).casefold() in owned:
+            continue
+        files = [path for path in child.iterdir() if path.is_file()]
+        if files:
+            found.append(
+                {
+                    "path": str(child),
+                    "name": str(child.relative_to(root)).replace("\\", "/"),
+                    "files": len(files),
+                    "bytes": _size_of(files),
+                }
+            )
+            continue
+        _scan_orphans(root, child, owned, depth - 1, found)
+
+
+def _size_of(paths: list) -> int:
+    """Return how many bytes a list of files holds (unreadable ones: 0)."""
+    total = 0
+    for path in paths:
+        try:
+            total += path.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
 def deploy_dataset(dataset_id: int, items: list) -> dict:
-    """Mirror a dataset's visible media into its deploy folder.
+    """Mirror a dataset's visible media into the folders its target names.
 
     Copies every visible media (``repeats`` copies each) with a ``.txt``
     caption, then prunes anything not belonging to the visible set (hidden,
@@ -396,58 +782,52 @@ def deploy_dataset(dataset_id: int, items: list) -> dict:
     dict per media (``key``/``path``/``ext``/``hidden``/``sha256``/
     ``file_ext``/``missing``/``repeats``); deployed under their hash so
     basenames never collide; hidden/missing skipped. Returns ``{copied,
-    written, removed,
-    folder}`` — ``copied`` counts media, ``written`` counts files actually
-    touched (differential). Raises ``ValueError`` when no folder resolves.
+    written, removed, folder}`` — ``copied`` counts media, ``written`` counts
+    files actually touched (differential). Raises ``ValueError`` when no root
+    resolves, or when another dataset writes to the same folders.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
-        raise ValueError(
-            "No deploy folder configured — set a deploy directory in Settings."
-        )
-    deploy_dir.mkdir(parents=True, exist_ok=True)
-    split = deploy_split_audio(dataset_id)
-
-    # Files to keep, per target folder. The ``_NOAUDIO`` sibling always gets
-    # an (empty by default) entry so it is pruned back to nothing when the
-    # split is off — clearing anything a previous split deploy left there.
-    noaudio_dir = _noaudio_dir(deploy_dir)
-    keep_by_dir = {deploy_dir: set(), noaudio_dir: set()}
-    copied = 0
+    target = _writable_target(dataset_id)
+    wanted = wanted_files(dataset_id, items)
     written = 0
-    for item in items:
-        if item["hidden"] or item.get("missing") or not item.get("path"):
-            continue
-        target = _target_dir(deploy_dir, item, split)
-        target.mkdir(parents=True, exist_ok=True)
-        keep = keep_by_dir[target]
-        caption = _wanted_caption(dataset_id, item["key"], item["ext"])
-        for index in range(_repeats(item.get("repeats", 1))):
-            image_name = _image_name(
-                item["sha256"], item.get("file_ext", ""), index
-            )
-            caption_name = _caption_name(item["sha256"], index)
-            keep.add(image_name)
-            keep.add(caption_name)
-            written += _sync_copy(
-                target, item, image_name, caption_name, caption
-            )
-        copied += 1
-
-    removed = _prune(deploy_dir, keep_by_dir[deploy_dir])
-    if noaudio_dir.is_dir():
-        removed += _prune(noaudio_dir, keep_by_dir[noaudio_dir])
-        _rmdir_if_empty(noaudio_dir)
+    for image_path, (item, caption_path, text) in wanted.items():
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        written += _sync_copy(
+            image_path.parent, item, image_path.name, caption_path.name, text
+        )
+    keep = set(wanted) | {spot[1] for spot in wanted.values()}
+    removed = _prune(dataset_id, keep) if deploy_prune(dataset_id) else 0
     return {
-        "copied": copied,
+        "copied": len({item["key"] for item, _, _ in wanted.values()}),
         "written": written,
         "removed": removed,
-        "folder": str(deploy_dir),
+        "folder": str(target["parent_dir"]),
     }
 
 
+def _writable_target(dataset_id: int) -> dict:
+    """Return the dataset's target, refusing to write when it is not safe.
+
+    Two guards, both raising ``ValueError`` so the route turns them into one
+    message: no deploy root at all, and a target another dataset also
+    resolves to — writing then would have the two mirror into each other.
+    """
+    target = dataset_target(dataset_id)
+    if target is None:
+        raise ValueError(
+            "No deploy root configured — set a deploy directory in Settings."
+        )
+    clash = collision_of(dataset_id)
+    if clash is not None:
+        names = " and ".join(row["name"] for row in clash["datasets"])
+        raise ValueError(
+            f"{names} both deploy to {clash['path']} — give one of them a "
+            "different target before syncing."
+        )
+    return target
+
+
 def deploy_media(dataset_id: int, item: dict) -> dict:
-    """Deploy a single media into the dataset's folder (differential, scoped).
+    """Sync a single media into the dataset's folders (differential, scoped).
 
     Writes just this media's copies (image + caption, honoring repeats) and
     prunes only its own leftover extras, leaving other media untouched.
@@ -456,79 +836,63 @@ def deploy_media(dataset_id: int, item: dict) -> dict:
     (``deployed`` false when skipped). Raises ``ValueError`` when no folder
     resolves.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
-        raise ValueError(
-            "No deploy folder configured — set a deploy directory in Settings."
-        )
-    if item["hidden"] or item.get("missing") or not item.get("path"):
+    target = _writable_target(dataset_id)
+    wanted = wanted_files(dataset_id, [item])
+    if not wanted:
         return {
             "written": 0,
             "removed": 0,
-            "folder": str(deploy_dir),
+            "folder": str(target["parent_dir"]),
             "deployed": False,
         }
-    split = deploy_split_audio(dataset_id)
-    target = _target_dir(deploy_dir, item, split)
-    target.mkdir(parents=True, exist_ok=True)
-    caption = _wanted_caption(dataset_id, item["key"], item["ext"])
-    repeats = _repeats(item.get("repeats", 1))
-    file_ext = item.get("file_ext", "")
     written = 0
-    for index in range(repeats):
-        image_name = _image_name(item["sha256"], file_ext, index)
-        caption_name = _caption_name(item["sha256"], index)
-        written += _sync_copy(target, item, image_name, caption_name, caption)
-    removed = _prune_media_extras(target, item["sha256"], file_ext, repeats)
-    # Clear any stale copy the media left in the *other* folder — its audio
-    # state (or the split toggle) may have changed since the last deploy.
-    other = deploy_dir if target != deploy_dir else _noaudio_dir(deploy_dir)
-    if other.is_dir():
-        removed += _prune_media_extras(other, item["sha256"], file_ext, 0)
-        _rmdir_if_empty(other)
+    for image_path, (one, caption_path, text) in wanted.items():
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        written += _sync_copy(
+            image_path.parent, one, image_path.name, caption_path.name, text
+        )
+    keep = set(wanted) | {spot[1] for spot in wanted.values()}
+    # Clear whatever this media left elsewhere — its repeat count, the layout
+    # or its audio state may have changed since the last sync.
+    removed = _prune(dataset_id, keep, only=item["sha256"])
     return {
         "written": written,
         "removed": removed,
-        "folder": str(target),
+        "folder": str(next(iter(wanted)).parent),
         "deployed": True,
     }
 
 
 def undeploy_media(dataset_id: int, sha256: str, file_ext: str = "") -> dict:
-    """Remove every deployed copy of one media from the dataset's folder.
+    """Remove every deployed copy of one media from the dataset's folders.
 
-    Deletes the media's image + caption files at all copy indices, leaving the
-    rest untouched. Returns ``{removed, folder}``.
+    Deletes the media's image + caption files wherever the layout put them,
+    leaving the rest untouched. Returns ``{removed, folder}``.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
+    del file_ext  # every copy is found by its hash stem, extension included
+    target = dataset_target(dataset_id)
+    if target is None:
         return {"removed": 0, "folder": ""}
-    removed = 0
-    for folder in (deploy_dir, _noaudio_dir(deploy_dir)):
-        if folder.is_dir():
-            removed += _prune_media_extras(folder, sha256, file_ext, 0)
-    _rmdir_if_empty(_noaudio_dir(deploy_dir))
-    return {"removed": removed, "folder": str(deploy_dir)}
+    removed = _prune(dataset_id, set(), only=sha256)
+    return {"removed": removed, "folder": str(target["parent_dir"])}
 
 
 def undeploy_dataset(dataset_id: int) -> dict:
-    """Remove every deployed file from the dataset's folder.
+    """Delete every folder a dataset resolved to, and what they held.
 
-    Clears all images + captions so the dataset is fully undeployed; the
-    now-empty folder is kept. Returns ``{removed, folder}``. Raises
-    ``ValueError`` when no folder resolves.
+    All ``<n>_<leaf>`` siblings and their ``_NOAUDIO`` twins go, then the
+    parent directories the target created are removed as far up as they are
+    left empty — a dataset that leaves the deploy list leaves no trace of
+    itself under the root. Sources are untouched. Returns
+    ``{removed, folder}``. Raises ``ValueError`` when no root resolves.
     """
-    deploy_dir = dataset_deploy_dir(dataset_id)
-    if deploy_dir is None:
+    target = dataset_target(dataset_id)
+    if target is None:
         raise ValueError(
-            "No deploy folder configured — set a deploy directory in Settings."
+            "No deploy root configured — set a deploy directory in Settings."
         )
-    removed = 0
-    for folder in (deploy_dir, _noaudio_dir(deploy_dir)):
-        if folder.is_dir():
-            removed += _prune(folder, set())
-    _rmdir_if_empty(_noaudio_dir(deploy_dir))
-    return {"removed": removed, "folder": str(deploy_dir)}
+    removed = _prune(dataset_id, set())
+    return {"removed": removed, "folder": str(target["parent_dir"])}
 
 
 def _target_size(width: int, height: int, resolution: int) -> tuple:
@@ -585,7 +949,7 @@ def _needs_resize_write(source: Path, dest: Path, resolution: int) -> bool:
 
     True when the destination is absent or its dimensions no longer match the
     target for the current ``resolution`` (the setting was changed since the
-    last deploy). Only image headers are read, so this stays cheap.
+    last sync). Only image headers are read, so this stays cheap.
     """
     if not dest.exists():
         return True
@@ -628,7 +992,7 @@ def _needs_copy(source: Path, image_dst: Path) -> bool:
     can change without its name doing so when it is a virtual composite (a
     watermark-patched media, see :mod:`src.wm_compose`): a regenerated patch
     yields a fresh cache file whose mtime beats the stale deployed copy, so a
-    redeploy picks it up. ``shutil.copy2`` preserves the mtime, so an
+    re-sync picks it up. ``shutil.copy2`` preserves the mtime, so an
     unchanged source never re-copies.
     """
     if not image_dst.exists():
@@ -756,46 +1120,34 @@ def _needs_video_render(video_dst: Path, item: dict) -> bool:
     return target is not None and (info["width"], info["height"]) != target
 
 
-def _prune_media_extras(
-    deploy_dir: Path, sha256: str, file_ext: str, from_index: int
-) -> int:
-    """Delete a media's deployed copies from ``from_index`` upward.
+def _prune(dataset_id: int, keep: set, only: str = "") -> int:
+    """Delete every deployed file outside ``keep``; return the count.
 
-    Deploys write contiguous indices, so removing image/caption pairs from
-    ``from_index`` until a fully-absent index clears exactly this media's
-    leftover copies (``from_index=0`` removes the media entirely). Returns how
-    many files were deleted.
+    The whole surface a sync owns is swept — every ``<n>_<leaf>`` sibling and
+    its ``_NOAUDIO`` twin — so a lowered repeat count, a changed layout or a
+    media that left the dataset all clean up by the same rule. ``only``
+    narrows the sweep to one media's hash, which is what a single-media sync
+    is allowed to touch. Folders left empty go too, and so do the parent
+    directories the target created above them.
     """
+    target = dataset_target(dataset_id)
+    if target is None:
+        return 0
     removed = 0
-    index = from_index
-    while True:
-        found = False
-        for path in (
-            deploy_dir / _image_name(sha256, file_ext, index),
-            deploy_dir / _caption_name(sha256, index),
-        ):
-            if path.is_file():
-                try:
-                    path.unlink()
-                    removed += 1
-                    found = True
-                except OSError:
-                    pass
-        if not found:
-            return removed
-        index += 1
-
-
-def _prune(deploy_dir: Path, keep: set) -> int:
-    """Delete files in the deploy folder not in ``keep``; return the count."""
-    removed = 0
-    for path in deploy_dir.iterdir():
-        if path.is_file() and path.name not in keep:
+    for folder in dataset_dirs(dataset_id):
+        for path in list(folder.iterdir()):
+            if not path.is_file() or path in keep:
+                continue
+            if only and not path.stem.startswith(only):
+                continue
             try:
                 path.unlink()
                 removed += 1
             except OSError:
                 pass
+    for folder in dataset_dirs(dataset_id):
+        _rmdir_if_empty(folder)
+    _prune_empty_parents(target["root"], target["parent_dir"])
     return removed
 
 
@@ -810,3 +1162,22 @@ def _rmdir_if_empty(folder: Path) -> None:
             folder.rmdir()
     except OSError:
         pass
+
+
+def _prune_empty_parents(root: Path, folder: Path) -> None:
+    """Remove the empty directories a target created, up to the root.
+
+    A nested target (``abc/folder1/test``) creates directories nobody else
+    asked for; once the dataset's own folders are gone they are litter. The
+    walk stops at the first non-empty directory and never touches the root
+    itself — the user put that one there.
+    """
+    current = folder
+    while current != root and root in current.parents:
+        try:
+            if any(current.iterdir()):
+                return
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent

@@ -14,7 +14,6 @@ import {
   useRunReview,
   useSaveCaption,
   useSelectRevision,
-  useSetRepeats,
 } from "../../api/hooks";
 import { colors, deployColor, font } from "../../design/tokens";
 import { zoomClip } from "../../lib/clipFrames";
@@ -22,7 +21,7 @@ import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobsStore } from "../../store/jobsStore";
 import { Button, Dot, IconButton, Label } from "../atoms";
-import { QualityBadge, RepeatsStepper, TagChip } from "../molecules";
+import { QualityBadge, TagChip } from "../molecules";
 import { HighlightedTextarea } from "../molecules/HighlightedTextarea";
 import { TagPicker } from "../molecules/TagPicker";
 import { CaptionGroundingCard } from "./GroundingCard";
@@ -51,7 +50,6 @@ export function CaptionDetailPanel() {
   );
   const saveCaption = useSaveCaption();
   const selectRevision = useSelectRevision();
-  const setRepeats = useSetRepeats();
   const addTag = useAddTag();
   const removeTag = useRemoveTag();
   const integrity = useIntegrityReview();
@@ -428,16 +426,22 @@ export function CaptionDetailPanel() {
           <span style={{ fontSize: 11.5, color: colors.textMuted, flex: 1 }}>
             Deploy repeats
           </span>
-          <RepeatsStepper
-            value={data.repeats}
-            onChange={(value) =>
-              setRepeats.mutate({
-                key: data.key,
-                dataset_id: datasetId,
-                repeats: value,
-              })
+          {/* Read-only on purpose: the Balance solver owns this number, and
+              recomputes it from the family targets on every tag edit. */}
+          <span
+            title={
+              data.repeats === 0
+                ? "Excluded by the balancer — the deploy skips this media. Set in Datasets → Balance."
+                : "Computed by the Balance solver from the family targets. Set in Datasets → Balance."
             }
-          />
+            style={{
+              fontFamily: font.mono,
+              fontSize: 12,
+              color: data.repeats === 0 ? colors.danger : colors.text,
+            }}
+          >
+            ×{data.repeats}
+          </span>
         </div>
       </div>
     </Aside>

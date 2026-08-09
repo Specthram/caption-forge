@@ -15,6 +15,7 @@ const TITLES: Record<ViewId, string> = {
   media: "Media",
   tags: "Tags",
   libraries: "Libraries",
+  deploy: "Deploy",
   settings: "Settings",
   system: "System",
 };

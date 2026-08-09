@@ -8,6 +8,7 @@
 
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -22,7 +23,14 @@ import type {
   AutobuildUpgrades,
   BalanceDistribution,
   BalanceGrid,
-  BalanceGroup,
+  BalanceNode,
+  BalanceSettings,
+  DeployFleet,
+  DeployLayout,
+  DeployOrphans,
+  DeploySettings,
+  DeployState,
+  DeployTarget,
   CaptionGrid,
   CaptionGroundingResponse,
   CaptionReplaceCount,
@@ -566,39 +574,59 @@ export function useJobResult<T>(jobId: string | null, finished: boolean) {
 
 // -- Mutation helpers -------------------------------------------------------
 
-/** Invalidate every cache that a caption/media change can affect. */
-function useCaptionInvalidator() {
+/**
+ * Invalidate everything derived from *what a dataset holds*.
+ *
+ * Balance measures the dataset's media and their tags, and re-solves a
+ * repeat count for each; Deploy diffs those repeats against the folders on
+ * disk. So the moment a media joins, leaves, is hidden, re-tagged or
+ * re-captioned, both are describing a dataset that no longer exists — and
+ * neither of them has any other way of finding out. Every mutation that
+ * changes the set has to call this.
+ */
+function useDatasetContentInvalidator() {
   const client = useQueryClient();
   return () => {
-    client.invalidateQueries({ queryKey: ["caption-grid"] });
-    client.invalidateQueries({ queryKey: ["media-detail"] });
-    // The Balance tab is live: an edited caption moves its media between
-    // slices, so the distribution and its grid go stale with the gallery.
     client.invalidateQueries({ queryKey: ["balance-distribution"] });
     client.invalidateQueries({ queryKey: ["balance-grid"] });
+    client.invalidateQueries({ queryKey: ["deploy-state"] });
+    client.invalidateQueries({ queryKey: ["deploy-target"] });
+    client.invalidateQueries({ queryKey: ["deploy-status"] });
+    client.invalidateQueries({ queryKey: ["deploy-orphans"] });
   };
 }
 
-// -- Balance (word-group distribution) --------------------------------------
+/** Invalidate every cache that a caption/media change can affect. */
+function useCaptionInvalidator() {
+  const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
+  return () => {
+    client.invalidateQueries({ queryKey: ["caption-grid"] });
+    client.invalidateQueries({ queryKey: ["media-detail"] });
+    invalidateContent();
+  };
+}
 
-/** The word groups saved with a dataset (the Balance tab's left panel). */
-export function useBalanceGroups(datasetId: number | null) {
+// -- Balance (family distribution + repeats solver) --------------------------
+
+/** The family tree saved with a dataset (the Balance tab's left panel). */
+export function useBalanceTree(datasetId: number | null) {
   return useQuery({
     queryKey: ["balance-groups", datasetId],
     queryFn: () =>
-      api.get<{ groups: BalanceGroup[] }>("/balance/groups", {
+      api.get<{ tree: BalanceNode[] }>("/balance/groups", {
         dataset_id: datasetId,
       }),
     enabled: datasetId != null,
   });
 }
 
-/** Replace a dataset's word groups (the whole set, every edit). */
-export function useSaveBalanceGroups() {
+/** Replace a dataset's family tree (the whole tree, every edit). */
+export function useSaveBalanceTree() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (vars: { dataset_id: number; groups: BalanceGroup[] }) =>
-      api.put<{ groups: BalanceGroup[] }>("/balance/groups", vars),
+    mutationFn: (vars: { dataset_id: number; tree: BalanceNode[] }) =>
+      api.put<{ tree: BalanceNode[] }>("/balance/groups", vars),
     onSuccess: (data, vars) => {
       client.setQueryData(["balance-groups", vars.dataset_id], data);
       client.invalidateQueries({ queryKey: ["balance-distribution"] });
@@ -607,18 +635,37 @@ export function useSaveBalanceGroups() {
   });
 }
 
-/** How the dataset's media spread across those groups (donut + legend). */
+/**
+ * Replace a dataset's solver settings (tolerance + repeat ceiling).
+ *
+ * Both live on the dataset, so moving a slider re-solves every repeat count
+ * — the distribution and the grid are dropped on purpose.
+ */
+export function useSaveBalanceSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      tolerance: number;
+      max_repeats: number;
+    }) => api.put<BalanceSettings>("/balance/settings", vars),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["balance-distribution"] });
+      client.invalidateQueries({ queryKey: ["balance-grid"] });
+    },
+  });
+}
+
+/** How the dataset's media spread across those families (sunburst + legend). */
 export function useBalanceDistribution(
   datasetId: number | null,
-  captionType: string,
   includeHidden: boolean,
 ) {
   return useQuery({
-    queryKey: ["balance-distribution", datasetId, captionType, includeHidden],
+    queryKey: ["balance-distribution", datasetId, includeHidden],
     queryFn: () =>
       api.get<BalanceDistribution>("/balance/distribution", {
         dataset_id: datasetId,
-        caption_type: captionType,
         include_hidden: includeHidden,
       }),
     enabled: datasetId != null,
@@ -628,16 +675,15 @@ export function useBalanceDistribution(
 
 export interface BalanceGridParams {
   dataset_id: number;
-  caption_type: string;
-  /** The selected bucket key, or "" for every counted media. */
-  bucket: string;
+  /** The selected family id, "none" for the rest, "" for every media. */
+  node: string;
   include_hidden: boolean;
   offset: number;
   limit: number;
   quality_metric: string;
 }
 
-/** One paged screen of the media behind a slice (or behind them all). */
+/** One paged screen of the media behind a family (or behind them all). */
 export function useBalanceGrid(params: BalanceGridParams, enabled: boolean) {
   return useQuery({
     queryKey: ["balance-grid", params],
@@ -736,19 +782,6 @@ export function useSelectRevision() {
         `/captions/media/${vars.key}/revision`,
         { revision_id: vars.revision_id },
         { dataset_id: vars.dataset_id, caption_type: vars.caption_type },
-      ),
-    onSuccess: invalidate,
-  });
-}
-
-export function useSetRepeats() {
-  const invalidate = useCaptionInvalidator();
-  return useMutation({
-    mutationFn: (vars: { key: string; dataset_id: number; repeats: number }) =>
-      api.post(
-        `/captions/media/${vars.key}/repeats`,
-        { repeats: vars.repeats },
-        { dataset_id: vars.dataset_id },
       ),
     onSuccess: invalidate,
   });
@@ -1271,7 +1304,160 @@ export function useHeatResult(jobId: string | null, finished: boolean) {
 
 // -- Deploy -----------------------------------------------------------------
 
+/** Drop everything the Deploy workspace derives from the folders on disk. */
+function useDeployInvalidator() {
+  const client = useQueryClient();
+  return () => {
+    client.invalidateQueries({ queryKey: ["deploy-fleet"] });
+    client.invalidateQueries({ queryKey: ["deploy-state"] });
+    client.invalidateQueries({ queryKey: ["deploy-target"] });
+    client.invalidateQueries({ queryKey: ["deploy-status"] });
+  };
+}
+
+/** The workspace's frame: root, the roll and the clashes — one fast read. */
+export function useDeployFleet(captionType: string) {
+  return useQuery({
+    queryKey: ["deploy-fleet", captionType],
+    queryFn: () =>
+      api.get<DeployFleet>("/deploy/fleet", { caption_type: captionType }),
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Folders under the root no listed dataset claims — reported, never wiped. */
+export function useDeployOrphans() {
+  return useQuery({
+    queryKey: ["deploy-orphans"],
+    queryFn: () => api.get<DeployOrphans>("/deploy/orphans"),
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Every dataset's deploy state, one request per dataset.
+ *
+ * There is no stored state to refresh: these reads *are* the rescan, which is
+ * why the view can offer one as a plain invalidation. Split per dataset so a
+ * tile appears the moment its own folder has been diffed, and so the view can
+ * say how many are left rather than showing nothing for a minute.
+ */
+export function useDeployStates(datasetIds: number[]) {
+  return useQueries({
+    queries: datasetIds.map((datasetId) => ({
+      queryKey: ["deploy-state", datasetId],
+      queryFn: () =>
+        api.get<DeployState>("/deploy/state", { dataset_id: datasetId }),
+      placeholderData: (prev: DeployState | undefined) => prev,
+    })),
+  });
+}
+
+/**
+ * One dataset's deploy state, for the Caption sidebar's shortcut row.
+ *
+ * Carries the live estimate the row reads — how many media go in, how many
+ * files come out once the solver's repeats are applied.
+ */
+export function useDeployStatus(datasetId: number | null, captionType: string) {
+  return useQuery({
+    queryKey: ["deploy-status", datasetId, captionType],
+    queryFn: () =>
+      api.get<{
+        status: string;
+        folder: string | null;
+        media: number;
+        files: number;
+        excluded: number;
+      }>("/deploy/status", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+      }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** One dataset's panel: its target, its differential plan and its history. */
+export function useDeployTarget(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["deploy-target", datasetId],
+    queryFn: () =>
+      api.get<DeployTarget>("/deploy/target", { dataset_id: datasetId }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** The machine-wide deploy root. */
+export function useDeploySettings() {
+  return useQuery({
+    queryKey: ["deploy-settings"],
+    queryFn: () => api.get<DeploySettings>("/deploy/settings"),
+  });
+}
+
+/** Patch the deploy root; every folder state is derived from it. */
+export function useSaveDeploySettings() {
+  const client = useQueryClient();
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: (vars: { root?: string }) =>
+      api.put<DeploySettings>("/deploy/settings", vars),
+    onSuccess: (data) => {
+      client.setQueryData(["deploy-settings"], data);
+      invalidate();
+    },
+  });
+}
+
+/** Patch one dataset's deploy target (path, layout, resize, caption, …). */
+export function useSaveDeployTarget() {
+  const invalidate = useDeployInvalidator();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      target?: string;
+      layout?: DeployLayout;
+      resolution?: number;
+      caption_type?: string;
+      split?: boolean;
+      prune?: boolean;
+    }) => api.put<DeployTarget>("/deploy/target", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      invalidate();
+    },
+  });
+}
+
+/** Replace a dataset's trigger words from the panel's one-line field. */
+export function useSaveDeployTrigger() {
+  const invalidate = useDeployInvalidator();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { dataset_id: number; words: string }) =>
+      api.put<DeployTarget>("/deploy/trigger", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      invalidate();
+    },
+  });
+}
+
+/** Put a dataset on the deploy list — nothing is written until it syncs. */
+export function useAddToDeployList() {
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: (datasetId: number) =>
+      api.post<DeployState>("/deploy/add", { dataset_id: datasetId }),
+    onSuccess: invalidate,
+  });
+}
+
 export function useDeploy() {
+  const invalidate = useDeployInvalidator();
   return useMutation({
     mutationFn: (vars: { dataset_id: number; caption_type: string }) =>
       api.post<{ job_id: string }>(
@@ -1279,13 +1465,39 @@ export function useDeploy() {
         { dataset_id: vars.dataset_id },
         { caption_type: vars.caption_type },
       ),
+    onSuccess: invalidate,
+  });
+}
+
+/** Queue a sync of every listed dataset the diff found out of date. */
+export function useDeployAll() {
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: () =>
+      api.post<{
+        jobs: { dataset_id: number; job_id: string }[];
+        count: number;
+        /** Datasets left out because another one writes to their folder. */
+        skipped: string[];
+      }>("/deploy/all", {}),
+    onSuccess: invalidate,
   });
 }
 
 export function useUndeploy() {
+  const invalidate = useDeployInvalidator();
   return useMutation({
     mutationFn: (datasetId: number) =>
       api.post("/deploy/undeploy", { dataset_id: datasetId }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Open a dataset's deploy folder in the system file browser. */
+export function useOpenDeployFolder() {
+  return useMutation({
+    mutationFn: (datasetId: number) =>
+      api.post<{ folder: string }>("/deploy/open", { dataset_id: datasetId }),
   });
 }
 
@@ -1347,9 +1559,18 @@ export function useDeletePrompt() {
 
 // -- Datasets (management) --------------------------------------------------
 
+/**
+ * Drop the dataset list — and everything derived from what the datasets
+ * hold, since every caller here creates, deletes or re-composes one: the
+ * Balance counts and the Deploy fleet both read the membership.
+ */
 function useDatasetsInvalidator() {
   const client = useQueryClient();
-  return () => client.invalidateQueries({ queryKey: ["datasets"] });
+  const invalidateContent = useDatasetContentInvalidator();
+  return () => {
+    invalidateContent();
+    client.invalidateQueries({ queryKey: ["datasets"] });
+  };
 }
 
 export function useDatasetMedia(
@@ -1391,7 +1612,9 @@ export function useDatasetMedia(
  */
 function useCropInvalidator() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
+    invalidateContent();
     client.invalidateQueries({ queryKey: ["dataset-media"] });
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
@@ -1486,7 +1709,9 @@ export function useDeleteCrop() {
  */
 function useClipInvalidator() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
+    invalidateContent();
     client.invalidateQueries({ queryKey: ["dataset-media"] });
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
@@ -1814,10 +2039,12 @@ export function useDatasetMediaIds(datasetId: number | null, enabled = true) {
 
 export function useAddDatasetMedia() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return useMutation({
     mutationFn: (vars: { id: number; media_ids: number[] }) =>
       api.post(`/datasets/${vars.id}/media`, { media_ids: vars.media_ids }),
     onSuccess: (_data, vars) => {
+      invalidateContent();
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
@@ -1828,12 +2055,14 @@ export function useAddDatasetMedia() {
 
 export function useRemoveDatasetMedia() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return useMutation({
     mutationFn: (vars: { id: number; media_ids: number[] }) =>
       api.del(`/datasets/${vars.id}/media`, undefined, {
         media_ids: vars.media_ids,
       }),
     onSuccess: (_data, vars) => {
+      invalidateContent();
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
@@ -2542,13 +2771,14 @@ export function useRunTagger() {
 /** Invalidate the media grid + detail (after a tag edit). */
 export function useMediaInvalidator() {
   const client = useQueryClient();
+  // A tag is the whole of what the Balance tab matches on, and what it
+  // solves feeds the deploy.
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
     client.invalidateQueries({ queryKey: ["library-grid"] });
     client.invalidateQueries({ queryKey: ["media-full"] });
     client.invalidateQueries({ queryKey: ["nav-counts"] });
-    // A tag is half of what the Balance tab matches on.
-    client.invalidateQueries({ queryKey: ["balance-distribution"] });
-    client.invalidateQueries({ queryKey: ["balance-grid"] });
+    invalidateContent();
   };
 }
 

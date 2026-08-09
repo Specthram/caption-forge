@@ -99,8 +99,8 @@ _FACTORY_DEFAULTS = {
     "gguf_n_ctx": DEFAULT_GGUF_N_CTX,
     "caption_image_size": MAX_IMAGE_SIZE,
     "caption_extensions": list(DEFAULT_CAPTION_EXTENSIONS),
-    # Deploy target. Empty = unset; each dataset mirrors into
-    # ``<deploy_dir>/<dataset_name>/``.
+    # Deploy root. Empty = unset; each dataset resolves its own target path
+    # under it (see src.deploy.resolve_target).
     "deploy_dir": "",
     # Folder holding the ffmpeg/ffprobe binaries. Empty = look them up in the
     # PATH. Video aliases (see src.clips) need both: ffprobe reads a source's
@@ -396,9 +396,10 @@ def get_internal_media_dir() -> Path | None:
 
 
 def get_deploy_dir() -> Path | None:
-    """Return the configured deploy directory, or None when unset.
+    """Return the configured deploy root directory, or None when unset.
 
-    Datasets mirror into ``<deploy_dir>/<dataset_name>/``. Empty = unset.
+    Every dataset resolves its own target path under it (see
+    :func:`src.deploy.resolve_target`). Empty = unset.
     """
     raw = str(load_settings().get("deploy_dir", "")).strip()
     return Path(raw) if raw else None

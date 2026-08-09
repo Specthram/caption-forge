@@ -2,16 +2,10 @@
 
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  useBalanceDistribution,
-  useDatasets,
-  useJobResult,
-  useReviewCounts,
-} from "../api/hooks";
+import { useDatasets, useJobResult, useReviewCounts } from "../api/hooks";
 import { useJobsStore } from "../store/jobsStore";
 import { useUiStore } from "../store/uiStore";
 import { colors, font, radii } from "../design/tokens";
-import { BalanceView } from "../components/organisms/BalanceView";
 import { BatchBar } from "../components/organisms/BatchBar";
 import { CaptionCenterGrid } from "../components/organisms/CaptionCenterGrid";
 import { CaptionDetailPanel } from "../components/organisms/CaptionDetailPanel";
@@ -38,8 +32,6 @@ export function CaptionView() {
       <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
         {captionTab === "review" ? (
           <ReviewView />
-        ) : captionTab === "balance" ? (
-          <BalanceView />
         ) : (
           <>
             <CaptionLeftPanel />
@@ -92,13 +84,8 @@ function CaptionTabs() {
   const captionTab = useUiStore((state) => state.captionTab);
   const setCaptionTab = useUiStore((state) => state.setCaptionTab);
   const datasetId = useUiStore((state) => state.datasetId);
-  const captionType = useUiStore((state) => state.captionType);
   const counts = useReviewCounts(datasetId);
   const pending = counts.data?.pending ?? 0;
-  // The Balance badge counts the media matching several word groups — an
-  // anomaly the user wants to see without opening the tab.
-  const balance = useBalanceDistribution(datasetId, captionType, false);
-  const mixed = balance.data?.mixed_media ?? 0;
 
   return (
     <div
@@ -136,28 +123,6 @@ function CaptionTabs() {
             }}
           >
             {pending}
-          </span>
-        )}
-      </Tab>
-      <Tab
-        active={captionTab === "balance"}
-        onClick={() => setCaptionTab("balance")}
-      >
-        ◔ Balance
-        {mixed > 0 && (
-          <span
-            style={{
-              marginLeft: 6,
-              padding: "1px 7px",
-              borderRadius: 9,
-              fontSize: 9.5,
-              fontWeight: 600,
-              fontFamily: font.mono,
-              color: colors.mixed,
-              background: colors.mixedBg,
-            }}
-          >
-            {mixed}
           </span>
         )}
       </Tab>

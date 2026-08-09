@@ -1,41 +1,77 @@
 # Deploy
 
-**Deploy** is its own workspace. One **root** folder holds one sub-folder per
-dataset, and a deploy *mirrors* the dataset into it.
+**Deploy** is its own workspace. One **root** folder holds what the datasets
+you put on the **deploy list** write into, and a **sync** *mirrors* a dataset
+into the folders its target resolves to.
 
 Two guarantees make it safe to use casually:
 
-- **Sources are never modified.** A deployed folder is disposable — delete it
-  and redeploy.
+- **Sources are never modified.** A synced folder is disposable — delete it
+  and sync again.
 - **Writes are differential.** Only what changed is copied; the rest is left
   untouched, timestamps and all.
+
+## The list is opt-in
+
+A library of a hundred datasets would make a page of a hundred tiles useless,
+so a dataset only gets a tile once you **add it** — the dashed tile at the end
+of the grid opens a searchable picker showing, per dataset, how much is in it
+and how much of it has no caption yet. Adding writes nothing: the dataset
+shows up as *never synced* until you sync it.
+
+**Undeploy** is the other direction: it deletes every folder the dataset
+resolved to, prunes the now-empty parents, and takes the dataset back off the
+list. Sources are untouched.
 
 ## State is always read from disk
 
 Every state on screen is the database **diffed against the actual disk**:
-*synced*, *out of date*, *not deployed*, *no folder* — with a four-colour sync
+*synced*, *out of date*, *never synced*, *no folder* — with a four-colour sync
 bar. Nothing goes stale after a restart or after an edit made outside the app,
 and **Rescan** is simply that read again.
+
+## Where a dataset is written
+
+The deploy root is set once, in the toolbar. Each dataset then has one path
+setting — its **target** — typed relative to that root:
+
+- `/` nests: `abc/folder1/test` creates `abc/folder1/` under the root;
+- the **last segment** names the dataset's folder(s) — `test` above;
+- an **empty** target uses the dataset name;
+- `..` and absolute paths are refused (the segment is dropped, with a warning)
+  and invalid filesystem characters are replaced by `-`.
+
+Under the field, the resolved full path is shown, and below the layout radios
+a **live preview** lists the exact folders the next sync would write, updated
+as you type.
+
+**Two datasets resolving to the same folder is blocked**, not merged: both
+tiles say so, their Sync buttons are disabled, and "Sync all" skips them until
+one of them gets a different target.
 
 ## Per-dataset settings
 
 | Setting | Effect |
 | --- | --- |
-| **Folder name** | The sub-folder created under the deploy root |
+| **Target path** | Where the dataset is written, relative to the deploy root |
+| **Repeats layout** | kohya repeat folders, or flat copies (see below) |
 | **Resize** | A shortest-side resize applied on the way out. Videos too, and never upscaled |
 | **Caption body** | Which [caption type](captioning.md#caption-types) lands in the `.txt` sidecars |
 | **Trigger word** | A prefix prepended to every caption |
-| **Split silent videos** | Sends videos with no audio track to a `<name>_NOAUDIO` sibling folder |
-| **Additive only** | Never prunes — the deploy only adds and updates |
+| **Split silent videos** | Sends videos with no audio track to a `<leaf>_NOAUDIO` sibling folder |
+| **Prune stale files** | Off makes the sync additive — it only adds and updates |
 
 ## Repeats
 
-The [Balance solver](balance.md)'s repeat counts are materialised here, in
-either of two layouts, with a live preview of what each produces:
+The [Balance solver](balance.md)'s repeat counts are materialised here, per
+dataset, in either of two layouts:
 
-- **kohya folders** — `6_repeat/` style directories the trainer reads as a
-  repeat count,
-- **flat copies** — `<hash>_2`, `<hash>_3`, … side by side.
+- **kohya folders** — one folder per distinct repeat count, siblings at the
+  root of the target's parent: `20_test/`, `6_test/`, `1_test/`. The trainer
+  reads the numeric prefix as `num_repeats`, and a count of 1 keeps its
+  prefix. A media the solver dropped (`×0`) is written nowhere;
+- **flat copies** — `<hash>_2`, `<hash>_3`, … side by side in a single
+  `test/` folder, captions duplicated with them.
 
 ## The differential plan
 
@@ -55,16 +91,24 @@ next to the list of what is **excluded and why**:
 
 Nothing is written until you accept the plan.
 
+## Unclaimed folders
+
+A renamed target, an older layout or a dataset taken off the list can leave
+folders behind under the root. They are **listed** at the bottom of the page,
+with their file count and size — and never deleted for you: the deploy root is
+also somewhere you put things by hand.
+
 ## Actions
 
-- **Deploy** one dataset, or **deploy every dataset that is out of date**.
-- **Undeploy** — remove the mirrored folder, leaving the dataset untouched.
+- **Sync** one dataset, or **sync every dataset that is out of date**.
+- **Undeploy** — delete the folders and leave the list; the dataset itself is
+  untouched.
 - **Open folder** in the file explorer.
-- **Export as .zip** — a split deploy carries both folders along.
+- **Export as .zip** — every folder the dataset owns rides along.
 
 ## Videos
 
-ffmpeg does the work at deploy time: trimming a [video alias](media.md#video-aliases)
+ffmpeg does the work at sync time: trimming a [video alias](media.md#video-aliases)
 to its in/out points, applying its crop, and scaling it (480 short side for
 Wan, 512 for LTX). ffmpeg must be on `PATH`, or its folder set in
 **Settings → Directories → ffmpeg folder**.

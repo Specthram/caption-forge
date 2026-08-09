@@ -33,6 +33,26 @@ export function useJobsSocket() {
         client.invalidateQueries({ queryKey: ["caption-grid"] });
       }
 
+      // A WD14 run writes tags, which is the whole of what Balance matches
+      // on — so the distribution, the repeats it solves and the deploy plan
+      // reading them are all stale the moment the run ends.
+      if (job.type === "wd14" && TERMINAL.has(job.state)) {
+        client.invalidateQueries({ queryKey: ["balance-distribution"] });
+        client.invalidateQueries({ queryKey: ["balance-grid"] });
+        client.invalidateQueries({ queryKey: ["deploy-state"] });
+        client.invalidateQueries({ queryKey: ["deploy-target"] });
+        client.invalidateQueries({ queryKey: ["deploy-status"] });
+      }
+
+      // A deploy is the one thing that writes to the folders every state on
+      // the Deploy view is diffed against: until it lands, the view is
+      // describing what the disk looked like before the run.
+      if (job.type === "deploy" && TERMINAL.has(job.state)) {
+        client.invalidateQueries({ queryKey: ["deploy-state"] });
+        client.invalidateQueries({ queryKey: ["deploy-target"] });
+        client.invalidateQueries({ queryKey: ["deploy-status"] });
+      }
+
       // A generation writes one caption per item, so the cards and the open
       // detail panel go stale as the run advances. Refresh on every item the
       // run completes — not on every progress frame, which also ticks for
@@ -46,6 +66,13 @@ export function useJobsSocket() {
           client.invalidateQueries({ queryKey: ["media-detail"] });
         }
         if (TERMINAL.has(job.state)) delete refreshedRef.current[job.id];
+        // A written caption is what a deployed sidecar holds, so the folder
+        // it was already mirrored into is now out of date.
+        if (TERMINAL.has(job.state)) {
+          client.invalidateQueries({ queryKey: ["deploy-state"] });
+          client.invalidateQueries({ queryKey: ["deploy-target"] });
+          client.invalidateQueries({ queryKey: ["deploy-status"] });
+        }
       }
     });
   }, [replaceAll, upsert, client]);

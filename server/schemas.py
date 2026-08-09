@@ -98,12 +98,6 @@ class SelectRevisionBody(BaseModel):
     revision_id: int | None = None  # None follows the head
 
 
-class RepeatsBody(BaseModel):
-    """Body for the deploy-repeats stepper."""
-
-    repeats: int
-
-
 class HiddenBody(BaseModel):
     """Body for hiding/unhiding a media within a dataset."""
 
@@ -183,6 +177,32 @@ class DeployMediaBody(BaseModel):
     caption_type: str
 
 
+class DeploySettingsBody(BaseModel):
+    """Body patching the machine-wide deploy settings; None leaves a field."""
+
+    root: str | None = None
+
+
+class DeployTargetBody(BaseModel):
+    """Body patching one dataset's deploy target; None leaves a field."""
+
+    dataset_id: int
+    # Path relative to the deploy root; its last segment names the folder.
+    target: str | None = None
+    layout: str | None = None
+    resolution: int | None = None
+    caption_type: str | None = None
+    split: bool | None = None
+    prune: bool | None = None
+
+
+class DeployTriggerBody(BaseModel):
+    """Body replacing a dataset's trigger words (one comma-separated line)."""
+
+    dataset_id: int
+    words: str = ""
+
+
 class SettingsBody(BaseModel):
     """Passthrough body for a settings save (validated by src.settings)."""
 
@@ -198,10 +218,22 @@ class TagRefBody(BaseModel):
 
 
 class BalanceGroupsBody(BaseModel):
-    """Body replacing a dataset's Balance word groups, whole set at once."""
+    """Body replacing a dataset's Balance family tree, whole set at once.
+
+    ``tree`` is the nested ``{id, label, words, mode, neg, neg_mode,
+    inherit, target, children}`` shape.
+    """
 
     dataset_id: int
-    groups: list[dict]
+    tree: list[dict]
+
+
+class BalanceSettingsBody(BaseModel):
+    """Body replacing a dataset's Balance solver settings."""
+
+    dataset_id: int
+    tolerance: float
+    max_repeats: int
 
 
 class ReviewTargetBody(BaseModel):

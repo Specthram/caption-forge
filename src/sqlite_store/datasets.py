@@ -80,8 +80,9 @@ def update_dataset(
 ) -> None:
     """Update a dataset's fields (and its ``updated_at``).
 
-    ``deploy_name`` is the deploy sub-folder name; an empty (whitespace-only)
-    value is stored as NULL, meaning "use the dataset name".
+    ``deploy_name`` is the deploy target path (relative to the deploy root,
+    its last segment naming the folder); an empty (whitespace-only) value is
+    stored as NULL, meaning "use the dataset name".
     ``deploy_resolution`` is the deploy resize target in pixels (the shortest
     image side); ``0`` disables resizing (media deployed verbatim).
     ``deploy_split_audio`` routes silent videos to a ``_NOAUDIO`` sibling
@@ -218,14 +219,33 @@ def is_media_hidden(dataset_id: int, media_id: int) -> bool:
     return bool(row["hidden"]) if row is not None else False
 
 
-def set_media_repeats(dataset_id: int, media_id: int, repeats: int) -> None:
-    """Set how many copies of a media the dataset deploys (min 1)."""
+def set_media_repeats_bulk(dataset_id: int, repeats) -> None:
+    """Write the deploy repeat count of many media at once.
+
+    The counts come from the Balance solver, which owns them: a media it
+    dropped out of the train set gets ``0``, and a deploy skips it. One
+    transaction for the whole dataset, since the solver rewrites every
+    media on each recount.
+
+    Parameters
+    ----------
+    dataset_id : int
+        The dataset whose members are rewritten.
+    repeats : dict
+        ``{media_id: count}``; counts are floored at zero.
+    """
+    rows = [
+        (max(0, int(count)), dataset_id, media_id)
+        for media_id, count in repeats.items()
+    ]
+    if not rows:
+        return
     with closing(db.connect()) as conn:
         with conn:
-            conn.execute(
+            conn.executemany(
                 "UPDATE dataset_media SET repeats = ? "
                 "WHERE dataset_id = ? AND media_id = ?",
-                (max(1, int(repeats)), dataset_id, media_id),
+                rows,
             )
 
 
@@ -236,7 +256,51 @@ def get_media_repeats(dataset_id: int, media_id: int) -> int:
         "WHERE dataset_id = ? AND media_id = ?",
         (dataset_id, media_id),
     )
-    return max(1, row["repeats"]) if row is not None else 1
+    return max(0, row["repeats"]) if row is not None else 1
+
+
+def get_balance_settings(dataset_id: int) -> dict:
+    """Return a dataset's Balance solver settings.
+
+    Returns
+    -------
+    dict
+        ``{"tolerance", "max_repeats"}`` — how many points of exposure a
+        family may sit from its target before the tab flags it, and the
+        ceiling on a media's repeat count. Defaults are returned for a
+        dataset that does not exist.
+    """
+    row = _query_one(
+        "SELECT balance_tolerance, balance_max_repeats FROM dataset "
+        "WHERE id = ?",
+        (int(dataset_id),),
+    )
+    if row is None:
+        return {"tolerance": 1.0, "max_repeats": 20}
+    return {
+        "tolerance": float(row["balance_tolerance"]),
+        "max_repeats": max(1, int(row["balance_max_repeats"])),
+    }
+
+
+def set_balance_settings(
+    dataset_id: int, tolerance: float, max_repeats: int
+) -> None:
+    """Replace a dataset's Balance solver settings (both at once)."""
+    with closing(db.connect()) as conn:
+        with conn:
+            conn.execute(
+                "UPDATE dataset SET balance_tolerance = ?, "
+                "balance_max_repeats = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (
+                    # Zero is a real answer: it asks for the target exactly,
+                    # and the tab then flags every family that misses it.
+                    max(0.0, min(50.0, float(tolerance))),
+                    max(1, min(100, int(max_repeats))),
+                    int(dataset_id),
+                ),
+            )
 
 
 _DATASET_MEDIA_HEAD = (

@@ -142,7 +142,7 @@ interface WatermarkState {
 
 /** The Datasets workspace's own browsing state. */
 interface DatasetsViewState {
-  tab: "media" | "quality" | "caption";
+  tab: "media" | "quality" | "caption" | "balance";
   page: number;
   focusKey: string | null;
   /** "all" | "img" | "vid" — the grid's media-type filter. */
@@ -195,9 +195,9 @@ interface ReviewWizardState {
 }
 
 /**
- * The Balance tab's browsing state: which slice of the donut is selected
- * (a bucket key — a group id, a mixed combination, or "none") and which page
- * of that slice's media the grid is on. The "show hidden media" switch is
+ * The Balance tab's browsing state: which family of the sunburst is selected
+ * (a node id, or "none" for what no family matched) and which page of that
+ * family's media the grid is on. The "show hidden media" switch is
  * deliberately NOT here: it is a momentary check, not a place.
  */
 interface BalanceViewState {
@@ -225,11 +225,8 @@ interface UiState {
   captionSort: string;
   page: number;
   focusKey: string | null;
-  /**
-   * Caption workspace sub-tab: the gallery, the rule-based Review queue, or
-   * the word-group Balance view.
-   */
-  captionTab: "caption" | "review" | "balance";
+  /** Caption workspace sub-tab: the gallery or the rule-based Review queue. */
+  captionTab: "caption" | "review";
   /** Detail panel width in px (drag handle on its left edge, 280–560). */
   panelWidth: number;
   /**
@@ -246,7 +243,10 @@ interface UiState {
    *  inspector navigates to "Open in Media". */
   mediaFocusKey: string | null;
 
-  balanceView: BalanceViewState;
+  /** The Datasets workspace's Balance tab. */
+  tagBalanceView: BalanceViewState;
+  /** The Deploy workspace's selected dataset. */
+  deployView: { datasetId: number | null };
   datasetsView: DatasetsViewState;
   mediaView: MediaViewState;
   watermarkView: WatermarkViewState;
@@ -265,8 +265,9 @@ interface UiState {
   setView: (view: ViewId) => void;
   setDataset: (id: number | null) => void;
   setCaptionType: (type: string) => void;
-  setCaptionTab: (tab: "caption" | "review" | "balance") => void;
-  setBalanceView: (partial: Partial<BalanceViewState>) => void;
+  setCaptionTab: (tab: "caption" | "review") => void;
+  setTagBalanceView: (partial: Partial<BalanceViewState>) => void;
+  setDeployView: (partial: { datasetId: number | null }) => void;
   setPanelWidth: (width: number) => void;
   setComposerHoverZoom: (on: boolean) => void;
   openReviewWizard: (index?: number) => void;
@@ -415,6 +416,18 @@ const DEFAULT_WATERMARK_VIEW: WatermarkViewState = {
   sort: "date_desc",
 };
 
+/** Apply a Balance-view patch: a changed slice rewinds to the first page. */
+function mergeBalanceView(
+  current: BalanceViewState,
+  partial: Partial<BalanceViewState>,
+): BalanceViewState {
+  return {
+    ...current,
+    ...partial,
+    page: partial.page ?? (partial.sel !== undefined ? 1 : current.page),
+  };
+}
+
 export const useUiStore = create<UiState>()(
   persist(
     (set) => ({
@@ -436,7 +449,8 @@ export const useUiStore = create<UiState>()(
       captionEditor: { open: false, key: null },
       pendingReviewJob: null,
 
-      balanceView: { sel: null, page: 1 },
+      tagBalanceView: { sel: null, page: 1 },
+      deployView: { datasetId: null },
       datasetsView: DEFAULT_DATASETS_VIEW,
       mediaView: DEFAULT_MEDIA_VIEW,
       watermarkView: DEFAULT_WATERMARK_VIEW,
@@ -497,14 +511,13 @@ export const useUiStore = create<UiState>()(
       setMediaFocus: (mediaFocusKey) => set({ mediaFocusKey }),
 
       // A changed slice makes the current page meaningless: back to page 1.
-      setBalanceView: (partial) =>
+      setTagBalanceView: (partial) =>
         set((state) => ({
-          balanceView: {
-            ...state.balanceView,
-            ...partial,
-            page: partial.page ?? (partial.sel !== undefined ? 1 : state.balanceView.page),
-          },
+          tagBalanceView: mergeBalanceView(state.tagBalanceView, partial),
         })),
+
+      setDeployView: (partial) =>
+        set((state) => ({ deployView: { ...state.deployView, ...partial } })),
 
       setDatasetsView: (partial) =>
         set((state) => ({
@@ -605,16 +618,21 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "cf-ui",
-      version: 3,
+      version: 4,
       // A persisted view slice replaces its default wholesale, so an older
       // store (written before the grids' media-type filter, or before their
       // sort key) would restore an undefined `mediaType`/`sort`. Fill the new
-      // keys in without dropping the filters the user already had.
+      // keys in without dropping the filters the user already had. Version 4
+      // dropped the Caption workspace's own Balance tab (Balance now lives in
+      // Datasets only), so a store parked on it comes back on the gallery.
       migrate: (persisted, version) => {
-        if (version >= 3) return persisted as UiState;
         const state = persisted as Partial<UiState>;
+        const captionTab =
+          state.captionTab === "review" ? "review" : "caption";
+        if (version >= 3) return { ...state, captionTab } as UiState;
         return {
           ...state,
+          captionTab,
           captionSort: state.captionSort ?? "default",
           datasetsView: { ...DEFAULT_DATASETS_VIEW, ...state.datasetsView },
           mediaView: { ...DEFAULT_MEDIA_VIEW, ...state.mediaView },
@@ -635,7 +653,8 @@ export const useUiStore = create<UiState>()(
         captionTab: state.captionTab,
         panelWidth: state.panelWidth,
         composerHoverZoom: state.composerHoverZoom,
-        balanceView: state.balanceView,
+        tagBalanceView: state.tagBalanceView,
+        deployView: state.deployView,
         datasetsView: state.datasetsView,
         mediaView: state.mediaView,
         watermarkView: state.watermarkView,

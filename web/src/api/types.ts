@@ -6,6 +6,7 @@ export type ViewId =
   | "media"
   | "tags"
   | "libraries"
+  | "deploy"
   | "settings"
   | "system";
 
@@ -320,34 +321,224 @@ export interface CaptionGrid {
   items: CaptionCard[];
 }
 
-/** One word group of the Balance tab (saved with the dataset). */
-export interface BalanceGroup {
+/**
+ * One family of the Balance tree (saved with the dataset).
+ *
+ * `mode` combines the family's own words — which are tag names: `any` counts
+ * a media carrying one of them, `all` only one carrying every one (a
+ * conjunction — "portrait *and* outdoor"). `target` is a percentage of
+ * **exposure** inside the parent (inside the dataset, for a root), or null
+ * for no target. A child `inherit`s by default: it counts inside its parent
+ * and reuses its modes and excludes; detached, it matches the whole dataset.
+ */
+export interface BalanceNode {
   id: string;
   label: string;
   words: string[];
+  mode: "any" | "all";
+  /** Words that throw a media back out of the family. */
+  neg: string[];
+  /** `any` excludes on the first negative that matches, `all` on every one. */
+  neg_mode: "any" | "all";
+  /** False detaches the family from its parent (roots ignore it). */
+  inherit: boolean;
+  target: number | null;
+  children: BalanceNode[];
 }
 
-/**
- * One slice of the Balance donut: a single group, a *mixed* combination
- * (a media matched several groups — an anomaly), or the "no match" rest.
- */
-export interface BalanceBucket {
-  key: string;
-  kind: "group" | "mixed" | "none";
+/** One measured family: the tree flattened depth-first, with its counts. */
+export interface BalanceRow {
+  id: string;
   label: string;
-  group_ids: string[];
+  depth: number;
+  sibling_index: number;
+  parent_id: string | null;
+  /** Null on a root — and on a detached family, which reads "of dataset". */
+  parent_label: string | null;
+  /** Ancestors then self, for the breadcrumb title. */
+  path: string[];
   count: number;
+  /** The family's own words, for the FIND picker. */
+  words: string[];
+  /** What training sees of the family: its media's repeats, summed. */
+  exposure: number;
+  /** The same sum over the family's pool (its parent, or the dataset). */
+  parent_exposure: number;
+  target: number | null;
+  /** Exposure share minus target, in points; null without a target. */
+  deviation: number | null;
+  within_tolerance: boolean;
+  /** Whether the family was cut loose from its parent's pool. */
+  detached: boolean;
+  /** Sub-family exposures as a % of this family, only when they exceed it. */
+  children_sum: number | null;
 }
 
-export interface BalanceDistribution {
+/** One media the solver leans on hardest (the "most repeated" panel). */
+export interface BalanceRepeated {
+  key: string;
+  name: string;
+  is_video: boolean;
+  thumb: string;
+  repeats: number;
+  /** The dataset is thin here — the cure is more images, not more copies. */
+  hot: boolean;
+  families: { node_id: string; label: string }[];
+  /** Every word of its families, for the FIND picker. */
+  words: string[];
+}
+
+/** The solver knobs, stored on the dataset. */
+export interface BalanceSettings {
+  /** How many points of exposure a family may sit from its target. */
+  tolerance: number;
+  /** The ceiling on one media's repeat count. */
+  max_repeats: number;
+}
+
+export interface BalanceDistribution extends BalanceSettings {
   total: number;
   /** How many media the dataset hides — excluded unless asked for. */
   hidden: number;
-  mixed_media: number;
-  no_match_media: number;
-  group_counts: Record<string, number>;
-  groups: BalanceGroup[];
-  buckets: BalanceBucket[];
+  /** Media no root family matched. */
+  no_match: number;
+  /** How many times a media landed in more than one sibling family. */
+  overlaps: number;
+  /** The train set after repeats: every media's count, summed. */
+  exposure: number;
+  /** Media the solver dropped out of the train set (×0). */
+  excluded: number;
+  /** Targeted families further from their target than the tolerance. */
+  out_of_tolerance: number;
+  most_repeated: BalanceRepeated[];
+  tree: BalanceNode[];
+  nodes: BalanceRow[];
+}
+
+/** The machine-wide deploy settings: the root every target hangs under. */
+export interface DeploySettings {
+  /** The folder every dataset resolves its target under; empty disables. */
+  root: string;
+}
+
+/** How a dataset's repeat counts hit the disk. */
+export type DeployLayout = "folders" | "copies";
+
+/** Two datasets resolving to the very same folder — nobody may write. */
+export interface DeployCollision {
+  /** The `parent/leaf` both datasets resolve to. */
+  path: string;
+  /** Every dataset in the clash, by name. */
+  datasets: string[];
+}
+
+/**
+ * One dataset's tile in the Deploy workspace.
+ *
+ * `status` is derived by diffing the database against the folders — `green`
+ * synced, `orange` out of date, `red` never synced, `none` no deploy root.
+ */
+export interface DeployState {
+  id: number;
+  name: string;
+  /** Whether the dataset is on the deploy list at all. */
+  deployed: boolean;
+  /** The raw target path as typed; empty means "the dataset name". */
+  target: string;
+  layout: DeployLayout;
+  /** The resolved folder pattern, `{repeats}` standing for the counts. */
+  path: string;
+  status: "green" | "orange" | "red" | "none" | "white";
+  counts: { synced: number; stale: number; missing: number; hidden: number };
+  /** Files a sync would write, repeats included. */
+  files: number;
+  media: number;
+  resolution: number;
+  caption_type: string;
+  split: boolean;
+  trigger: string;
+  size_bytes: number;
+  last_run: DeployRun | null;
+  collision: DeployCollision | null;
+}
+
+export interface DeployRun {
+  summary: string;
+  status: "done" | "warn";
+  at: string;
+}
+
+/**
+ * The Deploy workspace's frame, before any folder has been diffed.
+ *
+ * Cheap to read, so the view can draw its tiles at once and fill each one in
+ * from its own `DeployState` as the scan progresses. Datasets that are *not*
+ * on the list ride along for the "add a dataset" picker.
+ */
+export interface DeployFleet extends DeploySettings {
+  datasets: {
+    id: number;
+    name: string;
+    deployed: boolean;
+    media: number;
+    uncaptioned: number;
+  }[];
+  collisions: { path: string; datasets: { id: number; name: string }[] }[];
+}
+
+/** A folder under the root that no listed dataset writes into. */
+export interface DeployOrphans {
+  root: string;
+  folders: { path: string; name: string; files: number; bytes: number }[];
+}
+
+/** Why a media is not written out (see `src.deploy.skip_reason`). */
+export type DeploySkip =
+  | "hidden"
+  | "missing"
+  | "no_caption"
+  | "excluded"
+  | "fps";
+
+/** One dataset's deploy panel: what is set, what a write would do. */
+export interface DeployTarget {
+  target: {
+    /** Path relative to the root; the last segment names the folder. */
+    target: string;
+    layout: DeployLayout;
+    resolution: number;
+    caption_type: string;
+    split: boolean;
+    prune: boolean;
+    deployed: boolean;
+  };
+  /** The deploy root, forward-slashed, so the panel can print full paths. */
+  root: string;
+  /** The resolved parent and folder name of the stored target. */
+  parent: string;
+  leaf: string;
+  /** Whether the stored target held `..` or an absolute path. */
+  rejected: boolean;
+  path: string;
+  /** The dataset's trigger words as one comma-separated line. */
+  trigger: string;
+  status: DeployState["status"];
+  collision: DeployCollision | null;
+  /** The differential plan, computed live and never written down. */
+  plan: {
+    missing: number;
+    stale: number;
+    synced: number;
+    pruned: number;
+    files: number;
+  };
+  /** How many media carry each repeat count — the layout preview. */
+  groups: { repeats: number; media: number }[];
+  excluded: {
+    reason: DeploySkip;
+    media: { key: string; name: string; thumb: string }[];
+  }[];
+  runs: DeployRun[];
 }
 
 export interface BalanceCard {
@@ -359,7 +550,10 @@ export interface BalanceCard {
   hidden: boolean;
   thumb: string;
   quality: number | null;
-  groups: { group_id: string; label: string }[];
+  /** The families the media landed in, deepest first (at most three). */
+  groups: { node_id: string; label: string }[];
+  /** How many copies a deploy writes — 0 when the solver excluded it. */
+  repeats: number;
   crop: CropInfo | null;
   clip: ClipInfo | null;
 }

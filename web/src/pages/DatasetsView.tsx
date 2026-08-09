@@ -1,6 +1,7 @@
 /**
  * Datasets workspace: list + New/Auto-build on the left; on the right the
- * dataset header and two tabs — the media grid, and the quality report.
+ * dataset header and four tabs — the media grid, the quality report, the
+ * caption-score report, and the tag Balance donut.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -8,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useAddTriggerword,
   useAutobuildRecipe,
+  useBalanceDistribution,
   useCaptionScoreReport,
   useCreateDataset,
   useDatasetMedia,
@@ -31,6 +33,7 @@ import { GridCard } from "../components/molecules/GridCard";
 import { GridSortControl } from "../components/molecules/GridSortControl";
 import { GRID_SORT_OPTIONS } from "../lib/gridSorts";
 import { AutoBuildStudio } from "../components/organisms/AutoBuildStudio";
+import { BalanceView } from "../components/organisms/BalanceView";
 import { MEDIA_TYPES } from "../lib/mediaTypes";
 import { DatasetComposerModal } from "../components/organisms/DatasetComposerModal";
 import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
@@ -40,18 +43,21 @@ import { LivingDatasetUpgrades } from "../components/organisms/UpgradesOverlay";
 
 const PAGE = 60;
 
-type DatasetTab = "media" | "quality" | "caption";
+type DatasetTab = "media" | "quality" | "caption" | "balance";
 
 function TabStrip({
   tab,
   onChange,
   score,
   captionScore,
+  outOfTolerance,
 }: {
   tab: DatasetTab;
   onChange: (tab: DatasetTab) => void;
   score: number | null;
   captionScore: number | null;
+  /** Families further from their target than the tolerance allows. */
+  outOfTolerance: number;
 }) {
   const item = (value: DatasetTab, label: string, badge: number | null) => {
     const active = tab === value;
@@ -102,6 +108,41 @@ function TabStrip({
       {item("media", "Media", null)}
       {item("quality", "Quality report", score)}
       {item("caption", "Caption score", captionScore)}
+      <button
+        onClick={() => onChange("balance")}
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 7,
+          padding: "9px 12px",
+          background: "transparent",
+          border: "none",
+          borderBottom: `2px solid ${
+            tab === "balance" ? colors.accent : "transparent"
+          }`,
+          color: tab === "balance" ? colors.accent : colors.textMuted,
+          fontSize: 12.5,
+          fontWeight: 600,
+          cursor: "pointer",
+        }}
+      >
+        ◔ Balance
+        {outOfTolerance > 0 && (
+          <span
+            style={{
+              fontFamily: font.mono,
+              fontSize: 9.5,
+              fontWeight: 600,
+              padding: "1px 7px",
+              borderRadius: 9,
+              color: colors.warn,
+              background: colors.warnBg,
+            }}
+          >
+            {outOfTolerance}
+          </span>
+        )}
+      </button>
     </div>
   );
 }
@@ -156,6 +197,8 @@ export function DatasetsView() {
   const openVideoAlias = useUiStore((state) => state.openVideoAlias);
   const reportBadge = useDatasetReport(activeId);
   const captionScoreBadge = useCaptionScoreReport(activeId, captionType);
+  // The Balance tab's badge — tag families sitting under their target.
+  const tagBalance = useBalanceDistribution(activeId, false);
 
   const rows = datasets.data?.datasets;
   // Select the first dataset on a cold start, and fall back to it when the
@@ -423,7 +466,7 @@ export function DatasetsView() {
                     fontFamily: font.mono,
                   }}
                 >
-                  {active.count} media · linked, never copied
+                  {active.count} media(s)
                 </div>
               </div>
               {editableRecipe && (
@@ -462,7 +505,10 @@ export function DatasetsView() {
               onChange={setTab}
               score={reportBadge.data?.report?.overall ?? null}
               captionScore={captionScoreBadge.data?.overall ?? null}
+              outOfTolerance={tagBalance.data?.out_of_tolerance ?? 0}
             />
+
+            {tab === "balance" && <BalanceView />}
 
             {tab === "quality" && <QualityReportTab datasetId={active.id} />}
 
@@ -669,12 +715,13 @@ function DatasetMeta({
       }}
     >
       <div>
-        <Label>Deploy folder name</Label>
+        <Label>Deploy target path (under the deploy root)</Label>
         <span style={{ display: "flex", gap: 6 }}>
           <input
             value={deploy}
             onChange={(event) => setDeploy(event.target.value)}
             placeholder="(dataset name)"
+            title="Use / to nest; the last segment names the folder"
             style={{ ...inputStyle, width: 160 }}
           />
           <Button

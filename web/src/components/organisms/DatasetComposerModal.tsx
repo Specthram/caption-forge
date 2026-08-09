@@ -6,7 +6,9 @@
  * quality, by how much visual ground they add, or by name, and flags the
  * ones that duplicate what is already in; the right panel projects the
  * dataset's grade, size, pillars, framing split and coverage map for the
- * current selection, and says what is wrong with it.
+ * current selection, and says what is wrong with it. Clicking a card also
+ * slides the workspace's own media sheet out on the far right, so the tags of
+ * what was just picked are edited without leaving the picking session.
  *
  * Nothing is computed here: every number comes from
  * ``GET /datasets/{id}/candidates`` and ``POST /datasets/{id}/compose/
@@ -33,6 +35,7 @@ import { CoverageMap } from "../molecules/CoverageMap";
 import { TagFilter } from "../molecules/TagFilter";
 import type { SelectedTag } from "../molecules/TagFilter";
 import { CompareOverlay } from "./CompareOverlay";
+import { MediaDetailPanel } from "./MediaDetailPanel";
 
 const PAGE = 60;
 const DEBOUNCE_MS = 300;
@@ -61,6 +64,15 @@ const PEEK_VW = 0.46;
 const PEEK_VH = 0.86;
 /** Room the caption line takes under the frame. */
 const PEEK_CAPTION_H = 30;
+
+/**
+ * How wide the modal is allowed to grow once the media sheet is out.
+ *
+ * The sheet is a fourth column, not a replacement: the projection panel stays
+ * where it is, so the frame widens instead of squeezing the grid to nothing.
+ */
+const PANEL_MAX_W = 1560;
+const PANEL_MAX_W_DETAIL = 1900;
 
 const DANGER_BG = "#241715";
 const DANGER_BORDER = "#3a2622";
@@ -132,15 +144,25 @@ export function DatasetComposerModal({
   datasetId,
   datasetName,
   onClose,
+  seedInclude,
+  seedMatch,
 }: {
   datasetId: number;
   datasetName: string;
   onClose: () => void;
+  /**
+   * Tags the filter opens on — the Balance tab's "Find images" seeds the
+   * deficient family's own words here. A seed is a starting point, not a
+   * lock: editing the filter afterwards never touches the family.
+   */
+  seedInclude?: SelectedTag[];
+  /** Match mode the seed opens on ("any" for a family's spellings). */
+  seedMatch?: string;
 }) {
   const [page, setPage] = useState(1);
-  const [include, setInclude] = useState<SelectedTag[]>([]);
+  const [include, setInclude] = useState<SelectedTag[]>(seedInclude ?? []);
   const [exclude, setExclude] = useState<SelectedTag[]>([]);
-  const [match, setMatch] = useState("all");
+  const [match, setMatch] = useState(seedMatch ?? "all");
   const [metric, setMetric] = useState("");
   const [minScore, setMinScore] = useState(60);
   const [minSide, setMinSide] = useState(0);
@@ -165,6 +187,10 @@ export function DatasetComposerModal({
     rect: DOMRect;
   } | null>(null);
   const [zoomed, setZoomed] = useState<ComposeCandidate | null>(null);
+  // The media sheet of the last card clicked — the picker's own focus, kept
+  // out of the UI store on purpose: the panel the workspace has open behind
+  // the modal must not follow the picking, and this one dies with the modal.
+  const [detailKey, setDetailKey] = useState<string | null>(null);
 
   // The hover blow-up is a way of working, not a place: it is remembered
   // across sessions (persisted UI store), unlike the filters of one visit.
@@ -376,11 +402,17 @@ export function DatasetComposerModal({
         setZoomed(null);
         return;
       }
+      // The media sheet is a text-editing surface: it takes the key before
+      // the composer does, so Escape never drops a picking session mid-tag.
+      if (detailKey) {
+        setDetailKey(null);
+        return;
+      }
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, compare, zoomed]);
+  }, [onClose, compare, zoomed, detailKey]);
 
   const total = data?.total ?? 0;
   // The grid pages through the dataset's own media too (ticked and locked),
@@ -391,7 +423,13 @@ export function DatasetComposerModal({
 
   return (
     <div onClick={onClose} style={backdrop}>
-      <div onClick={(event) => event.stopPropagation()} style={panel}>
+      <div
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          ...panel,
+          maxWidth: detailKey ? PANEL_MAX_W_DETAIL : PANEL_MAX_W,
+        }}
+      >
         <div style={header}>
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>
@@ -622,7 +660,10 @@ export function DatasetComposerModal({
                     selected={picked.includes(Number(card.key))}
                     showGain={sort === "gain"}
                     gapsMode={gapsMode}
-                    onToggle={() => toggle(Number(card.key))}
+                    onToggle={() => {
+                      toggle(Number(card.key));
+                      setDetailKey(card.key);
+                    }}
                     onCompare={() => setCompare(card)}
                     onZoom={() => {
                       schedulePeek(card, null);
@@ -685,6 +726,13 @@ export function DatasetComposerModal({
               setAllPicked(false);
               setPicked((prev) => prev.filter((x) => x !== id));
             }}
+          />
+
+          {/* The card just clicked, as the workspace's own media sheet: tags
+              are edited in place, without leaving the picking session. */}
+          <MediaDetailPanel
+            focusKey={detailKey}
+            onClose={() => setDetailKey(null)}
           />
         </div>
 
@@ -1400,7 +1448,7 @@ const backdrop = {
 
 const panel = {
   width: "100%",
-  maxWidth: 1560,
+  maxWidth: PANEL_MAX_W,
   height: "100%",
   background: colors.panel,
   border: `1px solid ${colors.borderHover}`,

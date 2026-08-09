@@ -1414,21 +1414,11 @@ def media_repeats(dataset_ref, key: str) -> int:
     return store.get_media_repeats(dataset_id, int(key))
 
 
-def set_media_repeats(dataset_ref, key: str, repeats: int) -> None:
-    """Set a media's deploy repeat count (no-op when unselected)."""
-    if not key:
-        return
-    dataset_id = _dataset_id(dataset_ref)
-    if dataset_id is None:
-        return
-    store.set_media_repeats(dataset_id, int(key), repeats)
-
-
 def dataset_deploy_name(dataset_ref) -> str:
-    """Return the dataset's deploy folder name ("" when unset/unavailable).
+    """Return the dataset's deploy target path ("" when unset/unavailable).
 
-    An empty string means "use the dataset name" (see
-    :func:`src.deploy.dataset_deploy_dir`).
+    An empty string means "use the dataset name" as the folder (see
+    :func:`src.deploy.resolve_target`).
     """
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
@@ -1440,7 +1430,7 @@ def dataset_deploy_name(dataset_ref) -> str:
 
 
 def set_dataset_deploy_name(dataset_ref, name: str) -> None:
-    """Persist the dataset's deploy folder name (no-op when unselected)."""
+    """Persist the dataset's deploy target path (no-op when unselected)."""
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
         return

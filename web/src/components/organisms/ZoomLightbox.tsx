@@ -172,7 +172,9 @@ export function ZoomLightbox() {
         position: "fixed",
         inset: 0,
         background: "rgba(8,9,11,0.9)",
-        zIndex: 60,
+        // Above the composer (66) and its own overlays: the media sheet now
+        // opens inside the picker, and its zoom must not land behind it.
+        zIndex: 100,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

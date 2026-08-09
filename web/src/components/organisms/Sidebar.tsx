@@ -8,6 +8,7 @@ import {
   Pencil,
   Server,
   Settings as SettingsIcon,
+  Upload,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import {
@@ -33,6 +34,7 @@ interface NavDef {
 }
 
 const NAV: NavDef[] = [
+  { id: "deploy", label: "Deploy", icon: <Upload size={14} /> },
   { id: "caption", label: "Caption", icon: <Pencil size={14} /> },
   { id: "datasets", label: "Datasets", icon: <LayoutGrid size={14} /> },
   { id: "media", label: "Media", icon: <Images size={14} /> },
