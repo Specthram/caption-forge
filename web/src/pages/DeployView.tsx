@@ -1437,9 +1437,11 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         <Button
           variant="ghost"
           disabled={!data.root}
+          title="Open the deploy folder in the system file browser"
           onClick={() => openFolder.mutate(datasetId)}
         >
-          Open folder
+          <FolderIcon />
+          Open in Explorer
         </Button>
         <a
           href={`/api/deploy/zip?dataset_id=${datasetId}`}
@@ -1475,6 +1477,32 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         </Section>
       )}
     </aside>
+  );
+}
+
+/**
+ * A folder glyph for the Explorer button.
+ *
+ * Drawn rather than typed: the folder characters in the font stack render as
+ * a black-and-white emoji on Windows, which is louder than the rest of the
+ * panel's chrome. `currentColor` keeps it on the button's own colour, so it
+ * dims with the button when there is no root to open.
+ */
+function FolderIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <path d="M1.7 12.6V3.4h4.2l1.4 1.8h6.9v7.4a.7.7 0 0 1-.7.7H2.4a.7.7 0 0 1-.7-.7Z" />
+    </svg>
   );
 }
 
