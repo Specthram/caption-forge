@@ -1,0 +1,72 @@
+# Models
+
+Every model runs locally, on your GPU. Nothing is sent anywhere.
+
+## Where weights live
+
+**Settings → Directories → Model directory**. If you already keep a folder of
+vision models, point Caption Forge at it and it will find them. If you don't,
+keep the default (`models/`) and download into it from the app.
+
+Some models download themselves on first use (CLIP and BLIP for the
+zero-reference caption score, the SigLIP grounding checkpoint, the index
+models). A **Hugging Face token** can be set in **Settings → Model downloads**
+for gated repositories.
+
+## What runs where
+
+| Job | Models |
+| --- | --- |
+| Captioning | Qwen2.5-VL, Qwen3-VL, Qwen3.6, Gemma 3, Gemma 4, JoyCaption, Mistral Small 3.2… |
+| Caption review (judge) | Any of the above, chosen independently from the captioner |
+| Quality scoring | MUSIQ, TOPIQ-NR, LAION-Aes (and Q-Align) |
+| Similarity / diversity | DINOv2 ViT-S |
+| Composition | Depth-Anything V2 Small |
+| Semantic search & grounding | SigLIP 2 |
+| Auto-tagging | WD14 EVA02-Large v3 |
+| Watermark detection | OWLv2, or a YOLO `.pt` model |
+| Watermark erasing | FLUX.2 Klein |
+
+Watermark `.pt` models have their own folder: **Settings → Directories →
+Watermark models directory (.pt)**.
+
+## Model profiles
+
+A **model profile** is a saved configuration of one model: where its weights
+come from, how it is loaded, and how it reads a media. Profiles are what you
+select when captioning or reviewing — you never re-enter parameters.
+
+### Source and format
+
+- **Hugging Face** repo, or a **local file**.
+- **Weights format**: `safetensors` or `gguf`. GGUF quantisations need
+  `llama-cpp-python` (offered by `install.bat`, `pip install llama-cpp-python`
+  otherwise) and take an extra `mmproj` file for the vision tower.
+- **Type**: `caption` or `judge`, which is what the pickers filter on.
+
+### Generation
+
+- **Max new tokens** — the length ceiling of a caption.
+- **Thinking** — for models with a reasoning mode.
+- **Context (n_ctx)** — GGUF only, the context window the model is loaded
+  with.
+
+### Video sampling
+
+This is the part that belongs to the *profile*, not to the prompt preset — so
+a video-tuned model keeps its own settings whatever prompt you point at it:
+
+| Field | Meaning |
+| --- | --- |
+| **Sample fps** | How many frames per second are pulled from the clip (0.5–25) |
+| **Seconds sampled** | How much of the clip is read; on longer clips the frames spread evenly |
+| **Frame res.** | The resolution each sampled frame is sent at (256–1024 px) |
+
+The editor shows the resulting frame count and the cost live. If a GGUF
+profile runs out of context, the fix is to sample fewer seconds, drop the fps,
+or raise **Context (n_ctx)**.
+
+## GGUF compute
+
+**Settings → Compute (GGUF)** sets the **device** and the default **context
+(n_ctx)** for GGUF models.

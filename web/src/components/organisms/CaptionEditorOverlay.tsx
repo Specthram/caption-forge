@@ -28,9 +28,10 @@ export function CaptionEditorOverlay() {
   const searchIgnoreCase = useUiStore(
     (state) => state.captionSearchIgnoreCase,
   );
+  const sort = useUiStore((state) => state.captionSort);
 
-  // Navigate the same filtered set the grid shows, so a live search keeps
-  // prev/next aligned with the visible cards.
+  // Navigate the same filtered set the grid shows, so a live search — and the
+  // grid's ordering — keep prev/next aligned with the visible cards.
   const gridParams: GridParams = {
     dataset_id: datasetId ?? 0,
     caption_type: captionType,
@@ -40,6 +41,7 @@ export function CaptionEditorOverlay() {
     quality_metric: qualityMetric,
     search,
     search_ignore_case: searchIgnoreCase,
+    sort,
   };
   const grid = useCaptionGrid(
     gridParams,

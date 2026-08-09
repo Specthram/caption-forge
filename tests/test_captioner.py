@@ -5,9 +5,13 @@ heavier than the rest of the suite but exercise the output-cleaning logic.
 """
 
 from src.captioner import (
+    DESCRIBE_TASK,
+    JUDGE_TASK,
+    VideoSampling,
     _compose_video_prompt,
     _strip_reasoning,
     _video_timing,
+    sampling_from_profile,
 )
 
 
@@ -83,3 +87,33 @@ def test_compose_video_prompt_frames_preamble_counts_frames():
     out = _compose_video_prompt("frames", 6, [0.0, 1.0], "BODY")
     assert "6 still frames" in out
     assert out.endswith("BODY")
+
+
+def test_compose_video_prompt_defaults_to_describing():
+    """Without a task the preamble asks for a description (captioning)."""
+    out = _compose_video_prompt("native", 4, [0.0, 1.0], "BODY")
+    assert DESCRIBE_TASK in out
+
+
+def test_compose_video_prompt_swaps_the_task():
+    """The judge's task replaces "describe the video" in both preambles."""
+    for kind in ("native", "frames"):
+        out = _compose_video_prompt(kind, 4, [0.0, 1.0], "BODY", JUDGE_TASK)
+        assert JUDGE_TASK in out
+        assert DESCRIBE_TASK not in out
+        assert out.endswith("BODY")
+
+
+def test_sampling_from_profile_falls_back_to_factory():
+    """A profile missing the sampling fields keeps the factory values."""
+    factory = VideoSampling()
+    assert sampling_from_profile(None) == factory
+    assert sampling_from_profile({"vid_fps": 0}) == factory
+
+
+def test_sampling_from_profile_reads_the_profile():
+    """A profile's own sampling wins over the factory values."""
+    sampling = sampling_from_profile(
+        {"vid_fps": 2.0, "vid_secs": 4.0, "vid_res": 320}
+    )
+    assert sampling == VideoSampling(fps=2.0, seconds=4.0, resolution=320)

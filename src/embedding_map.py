@@ -37,6 +37,11 @@ NEIGHBOR_COUNT = 3
 _SEED = 20240517
 _MAX_ITERATIONS = 40
 
+# Above this many rows the PCA goes through the covariance matrix rather
+# than a full SVD (see :func:`_principal_axes`). Small maps keep the SVD:
+# it is the more numerically forgiving of the two on a handful of vectors.
+_COVARIANCE_ROWS = 2000
+
 
 @dataclass(frozen=True)
 class MapResult:  # pylint: disable=too-many-instance-attributes
@@ -144,21 +149,39 @@ def kmeans(vectors: np.ndarray, k: int) -> tuple:
     return labels, centroids
 
 
+def _principal_axes(centered: np.ndarray) -> np.ndarray:
+    """Return the two leading principal directions of centered rows.
+
+    A full SVD of an ``(n, d)`` matrix costs iterative work proportional to
+    ``n``; past :data:`_COVARIANCE_ROWS` the same axes are read off the
+    ``(d, d)`` covariance instead — one BLAS product, then an eigen
+    decomposition whose size no longer depends on ``n``. The composer
+    projects a 100k-media corpus, where the SVD alone took tens of seconds.
+    """
+    rows, columns = centered.shape
+    if rows <= _COVARIANCE_ROWS or columns > rows:
+        _, _, components = np.linalg.svd(centered, full_matrices=False)
+        axes = components[:2]
+    else:
+        # eigh returns ascending eigenvalues: reverse for the dominant ones.
+        _values, directions = np.linalg.eigh(centered.T @ centered)
+        axes = directions[:, ::-1].T[:2]
+    if axes.shape[0] == 1:  # a single non-degenerate direction
+        axes = np.vstack([axes, np.zeros_like(axes)])
+    return axes
+
+
 def project(vectors: np.ndarray) -> np.ndarray:
     """Return a ``(n, 2)`` PCA projection, each axis scaled to ``[0, 1]``.
 
-    A truncated SVD of the centered vectors: the two leading principal
-    components carry the dominant visual variation, which is all the map
-    needs to separate clusters at a glance.
+    The two leading principal components of the centered vectors carry the
+    dominant visual variation, which is all the map needs to separate
+    clusters at a glance (see :func:`_principal_axes`).
     """
     centered = vectors - vectors.mean(axis=0, keepdims=True)
     if centered.shape[0] < 2:
         return np.zeros((centered.shape[0], 2))
-    _, _, components = np.linalg.svd(centered, full_matrices=False)
-    axes = components[:2]
-    if axes.shape[0] == 1:  # a single non-degenerate direction
-        axes = np.vstack([axes, np.zeros_like(axes)])
-    coords = centered @ axes.T
+    coords = centered @ _principal_axes(centered).T
     span = coords.max(axis=0) - coords.min(axis=0)
     span[span == 0] = 1.0
     return (coords - coords.min(axis=0)) / span

@@ -11,6 +11,7 @@ from PIL import Image
 
 from server.runners.review_run import review_run_body
 from server.schemas import ReviewRunBody
+from src import captioner, loader
 from src import sqlite_store as store
 from src import storage
 
@@ -43,18 +44,25 @@ def _dataset(store_db, tmp_path):
     return {"dataset_id": dataset_id, "key": key}
 
 
-def _det_rule(dataset_id):
-    """Return the seeded deterministic (trigger-word) rule of a dataset."""
-    rules = storage.review_rules(dataset_id)
+# The prompt preset every test scopes its rules to (the real key is
+# (model family, preset title) — see src.config.load_prompts).
+PRESET = ("qwen3", "AI_Toolkit_Prompt")
+
+
+def _det_rule():
+    """Return the seeded deterministic (trigger-word) rule of the preset."""
+    rules = storage.review_rules(*PRESET)
     return next(rule for rule in rules if rule["kind"] == "det")
 
 
 def _run_det(dataset_id, scope="all", media_ids=None):
     """Run a deterministic-only review synchronously; return findings count."""
-    det = _det_rule(dataset_id)
+    det = _det_rule()
     body = ReviewRunBody(
         dataset_id=dataset_id,
         caption_type="txt",
+        model_type=PRESET[0],
+        preset_title=PRESET[1],
         media_ids=media_ids,
         judge_profile_id=None,
         scope=scope,
@@ -67,27 +75,37 @@ class TestRules:
     """Rule presets and CRUD through the storage bridge."""
 
     def test_presets_seeded_once(self, dataset):
-        """First read seeds the builtin presets, embedding the trigger word."""
-        rules = storage.review_rules(dataset["dataset_id"])
+        """First read seeds the builtin presets on the prompt preset."""
+        # pylint: disable=unused-argument
+        rules = storage.review_rules(*PRESET)
         kinds = {rule["kind"] for rule in rules}
         assert kinds == {"det", "vlm"}
         det = next(rule for rule in rules if rule["kind"] == "det")
-        assert '"ryn"' in det["text"]
         assert det["builtin"] is True
+        assert det["preset_title"] == PRESET[1]
+
+    def test_another_preset_has_its_own_rules(self, dataset):
+        """Rules are scoped to one preset, not shared by the whole family."""
+        # pylint: disable=unused-argument
+        storage.create_review_rule(*PRESET, "no subjective words", False)
+        other = storage.review_rules(PRESET[0], "Tag-guided description")
+        assert all(rule["text"] != "no subjective words" for rule in other)
 
     def test_seed_is_idempotent(self, dataset):
         """Reading rules twice does not duplicate the presets."""
-        first = storage.review_rules(dataset["dataset_id"])
-        second = storage.review_rules(dataset["dataset_id"])
+        # pylint: disable=unused-argument
+        first = storage.review_rules(*PRESET)
+        second = storage.review_rules(*PRESET)
         assert len(first) == len(second)
 
     def test_create_custom_rule_kind_from_image(self, dataset):
         """A custom rule needing the image is a vision rule; else text."""
+        # pylint: disable=unused-argument
         text_rule = storage.create_review_rule(
-            dataset["dataset_id"], "no subjective words", needs_image=False
+            *PRESET, "no subjective words", False
         )
         vision_rule = storage.create_review_rule(
-            dataset["dataset_id"], "clothes match", needs_image=True
+            *PRESET, "clothes match", True
         )
         assert text_rule["kind"] == "text"
         assert vision_rule["kind"] == "vlm"
@@ -95,9 +113,8 @@ class TestRules:
 
     def test_toggle_and_delete(self, dataset):
         """A custom rule can be toggled off and deleted."""
-        rule = storage.create_review_rule(
-            dataset["dataset_id"], "x", needs_image=False
-        )
+        # pylint: disable=unused-argument
+        rule = storage.create_review_rule(*PRESET, "x", False)
         store.set_rule_enabled(rule["id"], False)
         assert store.get_rule(rule["id"])["enabled"] is False
         store.delete_rule(rule["id"])
@@ -338,3 +355,169 @@ class TestFindingMediaKind:
             if f["media_id"] == clip["id"]
         )
         assert finding["is_video"] is True
+
+
+_CLIP_CAPTION = "a square on the grass."
+_CLIP_FIXED = "a square sliding on the grass."
+_VERDICT = (
+    '{"violates": true, "note": "no motion", '
+    f'"corrected_caption": "{_CLIP_FIXED}"}}'
+)
+
+
+@pytest.fixture(name="clip_dataset")
+def _clip_dataset(dataset, tmp_path):
+    """Add a captioned video to the dataset; return its ids."""
+    takes = tmp_path / "takes"
+    takes.mkdir()
+    (takes / "clip.mp4").write_bytes(b"not a real mp4")
+    store.scan_library(store.create_library("takes", str(takes)))
+    clip = next(
+        row
+        for row in store.list_library_media()
+        if (row["name"] or "").endswith(".mp4")
+    )
+    dataset_id = dataset["dataset_id"]
+    store.add_media_to_dataset(dataset_id, clip["id"])
+    storage.write_caption(dataset_id, str(clip["id"]), "txt", _CLIP_CAPTION)
+    return {"dataset_id": dataset_id, "clip_id": clip["id"]}
+
+
+def _run_vision(dataset_id, media_ids):
+    """Run a vision-only review synchronously through the job body."""
+    rule = storage.create_review_rule(
+        *PRESET, "the caption must describe the motion.", True
+    )
+    body = ReviewRunBody(
+        dataset_id=dataset_id,
+        caption_type="txt",
+        model_type=PRESET[0],
+        preset_title=PRESET[1],
+        media_ids=media_ids,
+        judge_profile_id=None,
+        scope="all",
+        rule_ids=[rule["id"]],
+        seed=7,
+    )
+    return review_run_body(body)(_Progress())
+
+
+class TestVisionPassOnVideo:
+    """A vision rule judges a video on its frames, not just images."""
+
+    @pytest.fixture(name="judged", autouse=True)
+    def _judged(self, monkeypatch):
+        """Stub the model calls; record what the vision pass asked for."""
+        calls = {"video": [], "image": []}
+
+        def _judge_video(path, prompt, seed, segment=None, sampling=None):
+            calls["video"].append(
+                {
+                    "path": path,
+                    "prompt": prompt,
+                    "seed": seed,
+                    "segment": segment,
+                    "sampling": sampling,
+                }
+            )
+            return _VERDICT
+
+        def _generate_caption(path, prompt, temperature, seed, **kwargs):
+            # pylint: disable=unused-argument
+            calls["image"].append(path)
+            return _VERDICT
+
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(captioner, "judge_video", _judge_video)
+        monkeypatch.setattr(captioner, "generate_caption", _generate_caption)
+        return calls
+
+    def test_video_is_judged(self, clip_dataset, judged):
+        """The clip reaches the judge instead of being skipped."""
+        result = _run_vision(
+            clip_dataset["dataset_id"], [clip_dataset["clip_id"]]
+        )
+        assert len(judged["video"]) == 1
+        assert judged["video"][0]["path"].endswith("clip.mp4")
+        assert judged["video"][0]["seed"] == 7
+        assert result["findings"] == 1
+
+    def test_video_finding_is_recorded(self, clip_dataset, judged):
+        """The verdict lands as a pending finding on the clip."""
+        # pylint: disable=unused-argument
+        _run_vision(clip_dataset["dataset_id"], [clip_dataset["clip_id"]])
+        finding = next(
+            f
+            for f in storage.review_findings(clip_dataset["dataset_id"])
+            if f["media_id"] == clip_dataset["clip_id"]
+        )
+        assert finding["caption_after"] == _CLIP_FIXED
+        assert finding["rule_kind"] == "vlm"
+
+    def test_video_carries_factory_sampling(self, clip_dataset, judged):
+        """With no judge profile the clip is sampled with factory values."""
+        _run_vision(clip_dataset["dataset_id"], [clip_dataset["clip_id"]])
+        assert judged["video"][0]["sampling"] == captioner.VideoSampling()
+
+    def test_image_still_goes_through_the_image_path(self, dataset, judged):
+        """An image is judged by :func:`generate_caption`, unchanged."""
+        _run_vision(dataset["dataset_id"], [int(dataset["key"])])
+        assert judged["video"] == []
+        assert len(judged["image"]) == 1
+
+
+class TestTextOnlyRunTouchesNoFile:
+    """A run with no vision rule never resolves a media's file."""
+
+    @pytest.fixture(name="resolved", autouse=True)
+    def _resolved(self, monkeypatch):
+        """Record every media whose file the run resolves."""
+        seen = []
+        original = storage.media_path
+
+        def _spy(dataset_ref, key):
+            seen.append(key)
+            return original(dataset_ref, key)
+
+        monkeypatch.setattr(storage, "media_path", _spy)
+        return seen
+
+    def test_det_run_resolves_nothing(self, dataset, resolved):
+        """The deterministic pass judges text alone — no path, no pixels."""
+        _run_det(dataset["dataset_id"])
+        assert resolved == []
+
+    def test_text_rule_resolves_nothing(self, dataset, resolved, monkeypatch):
+        """A text rule judged by the LLM stays off the disk too."""
+        # pylint: disable=unused-argument
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(
+            captioner, "generate_text", lambda prompt, seed=-1: _VERDICT
+        )
+        rule = storage.create_review_rule(*PRESET, "no motion words.", False)
+        body = ReviewRunBody(
+            dataset_id=dataset["dataset_id"],
+            caption_type="txt",
+            model_type=PRESET[0],
+            preset_title=PRESET[1],
+            media_ids=[int(dataset["key"])],
+            judge_profile_id=None,
+            scope="all",
+            rule_ids=[rule["id"]],
+        )
+        review_run_body(body)(_Progress())
+        assert resolved == []
+
+    def test_vision_run_resolves_the_file(
+        self, dataset, resolved, monkeypatch
+    ):
+        """A vision rule does resolve it — that pass needs the pixels."""
+        # pylint: disable=unused-argument
+        monkeypatch.setattr(loader, "is_model_loaded", lambda: True)
+        monkeypatch.setattr(
+            captioner,
+            "generate_caption",
+            lambda path, prompt, temperature, seed, **kwargs: _VERDICT,
+        )
+        _run_vision(dataset["dataset_id"], [int(dataset["key"])])
+        assert resolved == [dataset["key"]]

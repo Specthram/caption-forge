@@ -554,6 +554,25 @@ def cut_anchor(start: float, source_fps: float) -> float:
     return max(0.0, (index - 0.5) / source_fps)
 
 
+def audio_window(anchor: float, source_fps: float, duration: float) -> tuple:
+    """Return the ``(start, end)`` the audio must be cut on, in source time.
+
+    The audio needs its own cut, and it cannot be the video's. The video is
+    trimmed from :func:`cut_anchor` — half a source frame *before* the frame
+    the editor was showing — so the sound starts on that frame's own
+    timestamp instead, and lasts exactly as long as the ``-frames:v`` output.
+
+    Without this window the muxed audio is simply whatever the pre-roll seek
+    happened to decode: it would lead the picture by :data:`SEEK_PRE_ROLL`
+    seconds, at the same length, so the sample sounds like a different moment
+    of the take while looking perfectly cut.
+    """
+    start = anchor
+    if source_fps and source_fps > 0:
+        start = anchor + 0.5 / source_fps
+    return max(0.0, start), max(0.0, start) + duration
+
+
 def render_argv(
     source_path,
     dest,
@@ -599,7 +618,15 @@ def render_argv(
     )
     if out_size != (right - left, bottom - top):
         filters.append(f"scale={out_size[0]}:{out_size[1]}:flags=lanczos")
-    return _argv(source_path, dest, anchor, filters, frames, spec)
+    return _argv(
+        source_path,
+        dest,
+        anchor,
+        filters,
+        frames,
+        spec,
+        audio_window(anchor, source_fps, frames / fps),
+    )
 
 
 def _source_geometry(source_path, source_info) -> tuple:
@@ -616,8 +643,14 @@ def _source_geometry(source_path, source_info) -> tuple:
     return (info["width"] or 854, info["height"] or 480, info["fps"])
 
 
-def _argv(source_path, dest, anchor, filters, frames: int, spec: dict) -> list:
-    """Return the full ffmpeg argv around a built filter chain."""
+def _argv(
+    source_path, dest, anchor, filters, frames: int, spec: dict, audio: tuple
+) -> list:
+    """Return the full ffmpeg argv around a built filter chain.
+
+    ``audio`` is the :func:`audio_window` the sound is cut on — in source
+    time, like the video's ``trim``, which ``-copyts`` is what makes possible.
+    """
     seek = max(0.0, anchor - SEEK_PRE_ROLL)
     argv = [
         binary("ffmpeg") or "ffmpeg",
@@ -647,7 +680,15 @@ def _argv(source_path, dest, anchor, filters, frames: int, spec: dict) -> list:
     if spec.get("mute"):
         argv.append("-an")
     else:
-        argv += ["-c:a", "aac", "-b:a", "192k", "-af", "asetpts=N/SR/TB"]
+        argv += [
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-af",
+            f"atrim=start={audio[0]:.3f}:end={audio[1]:.3f},"
+            "asetpts=N/SR/TB",
+        ]
     return argv + ["-movflags", "+faststart", str(dest)]
 
 

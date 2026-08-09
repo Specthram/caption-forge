@@ -12,26 +12,50 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv"}
 MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
 
-def get_media_files(input_dir: Path, recursive: bool = False) -> list[str]:
+def get_media_files(
+    input_dir: Path, recursive: bool = False, skip_folder=None
+) -> list[str]:
     """Return the sorted media file paths found in ``input_dir``.
 
     ``recursive`` descends into sub-folders; false (default) lists only the
     directory's own files.
+
+    ``skip_folder`` is called with a folder's ``/``-joined path relative to
+    ``input_dir`` and prunes the whole sub-tree when it returns true. A
+    scanner that would discard those files anyway (an ``exclude`` folder rule,
+    see :mod:`src.folder_rules`) passes it so the walk never enters them: an
+    excluded folder can hold more files than the library itself, and listing
+    them only to drop them one by one is the cost of the whole scan.
     """
     input_dir = Path(input_dir)
-    if recursive:
-        files = [
-            str(path)
-            for path in input_dir.rglob("*")
-            if path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS
-        ]
-    else:
-        files = [
-            str(input_dir / f)
-            for f in os.listdir(input_dir)
-            if Path(f).suffix.lower() in MEDIA_EXTENSIONS
-        ]
+    if not recursive:
+        return sorted(
+            str(input_dir / name)
+            for name in os.listdir(input_dir)
+            if Path(name).suffix.lower() in MEDIA_EXTENSIONS
+        )
+    files = []
+    for dirpath, dirnames, filenames in os.walk(input_dir):
+        here = _relative_folder(dirpath, input_dir)
+        if skip_folder is not None:
+            # In-place, so os.walk itself never descends into them.
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if not skip_folder(f"{here}/{name}" if here else name)
+            ]
+        files.extend(
+            os.path.join(dirpath, name)
+            for name in filenames
+            if Path(name).suffix.lower() in MEDIA_EXTENSIONS
+        )
     return sorted(files)
+
+
+def _relative_folder(dir_path, root) -> str:
+    """Return a folder's ``/``-joined path relative to ``root`` (``""``)."""
+    relative = Path(dir_path).relative_to(Path(root))
+    return "/".join(part for part in relative.parts if part not in (".", ""))
 
 
 def is_video_file(path: str) -> bool:

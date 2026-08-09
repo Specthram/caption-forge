@@ -189,6 +189,65 @@ class TestPlaceAndDelete:
         }
 
 
+class TestDurationSortOfADatasetGrid:
+    """The dataset grid ranks an *entry*, so an alias is its segment."""
+
+    def test_an_alias_ranks_on_its_segment_not_its_source(
+        self, clip_ref, tmp_path
+    ):
+        """A 5 s cut of a 60 s take must sort under a 30 s video."""
+        dataset_id, media_id = clip_ref
+        store.set_video_timing(media_id, 60.0)
+        clip_id = store.create_clip(media_id, RANGE, RECT)
+        store.place_clip(dataset_id, clip_id, "replace")
+        other = _video(dataset_id, tmp_path, "second.mp4", 30.0)
+
+        page = store.media_in_dataset_page(
+            dataset_id, 0, 10, sort=store.SORT_DURATION_DESC
+        )
+
+        assert [item["id"] for item in page] == [other, clip_id]
+
+    def test_an_image_entry_sorts_last(self, clip_ref, tmp_path):
+        """Images never interleave: a duration sort is videos-first."""
+        dataset_id, media_id = clip_ref
+        store.set_video_timing(media_id, 12.0)
+        still = tmp_path / "frame.png"
+        still.write_bytes(b"an image")
+        image_id, _ = store.ingest_file(str(still))
+        store.add_media_to_dataset(dataset_id, image_id)
+
+        page = store.media_in_dataset_page(
+            dataset_id, 0, 10, sort=store.SORT_DURATION_DESC
+        )
+
+        assert [item["id"] for item in page] == [media_id, image_id]
+
+    def test_no_sort_keeps_the_grid_file_name_order(self, clip_ref, tmp_path):
+        """Omitting the key leaves the default ordering untouched."""
+        dataset_id, media_id = clip_ref
+        store.set_video_timing(media_id, 1.0)
+        longer = tmp_path / "aaa.mp4"
+        longer.write_bytes(b"another take")
+        other_id, _ = store.ingest_file(str(longer))
+        store.set_video_timing(other_id, 99.0)
+        store.add_media_to_dataset(dataset_id, other_id)
+
+        page = store.media_in_dataset_page(dataset_id, 0, 10)
+
+        assert [item["id"] for item in page] == [other_id, media_id]
+
+
+def _video(dataset_id, tmp_path, name, seconds) -> int:
+    """Add a second timed video to a dataset; return its media id."""
+    other = tmp_path / name
+    other.write_bytes(b"another take " + name.encode())
+    other_id, _ = store.ingest_file(str(other))
+    store.set_video_timing(other_id, seconds)
+    store.add_media_to_dataset(dataset_id, other_id)
+    return other_id
+
+
 class TestAliasSeparation:
     """A clip and an image crop must never be mistaken for one another."""
 

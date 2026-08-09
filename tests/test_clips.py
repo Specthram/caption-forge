@@ -198,6 +198,56 @@ class TestRenderArgv:
         assert "-an" in argv
         assert "-c:a" not in argv
 
+    def _audio_bounds(self, argv) -> tuple:
+        """Return the ``(start, end)`` the -af chain trims the audio on."""
+        chain = argv[argv.index("-af") + 1]
+        assert chain.endswith("asetpts=N/SR/TB")
+        head = chain.split(",")[0]
+        assert head.startswith("atrim=start=")
+        start, end = head[len("atrim=start=") :].split(":end=")
+        return float(start), float(end)
+
+    def test_the_audio_is_cut_on_the_video_window(self):
+        """Without its own trim, the sound is what the pre-roll decoded.
+
+        The pre-roll starts five seconds early, so an untrimmed stream plays
+        a different moment of the take at the right length — cut in the
+        picture, wrong in the ears.
+        """
+        start, end = self._audio_bounds(self._argv())
+
+        assert start == pytest.approx(12.0, abs=0.001)
+        assert end - start == pytest.approx(81 / 16.0, abs=0.002)
+
+    def test_the_audio_starts_on_the_frame_the_editor_showed(self):
+        """The video anchor sits half a frame early; the audio does not."""
+        argv = clips.render_argv(
+            "src.mp4",
+            "out.mp4",
+            self.SPEC,
+            {"width": 1920, "height": 1080, "fps": 30.0},
+        )
+        filters = argv[argv.index("-vf") + 1]
+        start, _end = self._audio_bounds(argv)
+
+        # The trim is pulled back to 11.983 (half a frame before 12.0) so
+        # ffmpeg keeps the frame the editor was showing; the sound belongs
+        # to that frame's own timestamp instead.
+        assert filters.startswith("trim=start=11.983:")
+        assert start == pytest.approx(12.0, abs=0.001)
+
+
+class TestAudioWindow:
+    """The window the sound of a segment is cut on."""
+
+    def test_it_lasts_exactly_the_rendered_segment(self):
+        """Same length as the -frames:v output, so audio ends with video."""
+        assert clips.audio_window(4.0, 25.0, 3.0) == (4.02, 7.02)
+
+    def test_an_unknown_source_rate_keeps_the_anchor(self):
+        """No frame grid to correct for (a variable-frame-rate source)."""
+        assert clips.audio_window(4.0, 0.0, 3.0) == (4.0, 7.0)
+
 
 class TestBinaryLookup:
     """Where ffmpeg is looked up."""

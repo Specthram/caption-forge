@@ -98,12 +98,6 @@ class SelectRevisionBody(BaseModel):
     revision_id: int | None = None  # None follows the head
 
 
-class RepeatsBody(BaseModel):
-    """Body for the deploy-repeats stepper."""
-
-    repeats: int
-
-
 class HiddenBody(BaseModel):
     """Body for hiding/unhiding a media within a dataset."""
 
@@ -183,6 +177,32 @@ class DeployMediaBody(BaseModel):
     caption_type: str
 
 
+class DeploySettingsBody(BaseModel):
+    """Body patching the machine-wide deploy settings; None leaves a field."""
+
+    root: str | None = None
+
+
+class DeployTargetBody(BaseModel):
+    """Body patching one dataset's deploy target; None leaves a field."""
+
+    dataset_id: int
+    # Path relative to the deploy root; its last segment names the folder.
+    target: str | None = None
+    layout: str | None = None
+    resolution: int | None = None
+    caption_type: str | None = None
+    split: bool | None = None
+    prune: bool | None = None
+
+
+class DeployTriggerBody(BaseModel):
+    """Body replacing a dataset's trigger words (one comma-separated line)."""
+
+    dataset_id: int
+    words: str = ""
+
+
 class SettingsBody(BaseModel):
     """Passthrough body for a settings save (validated by src.settings)."""
 
@@ -195,6 +215,25 @@ class TagRefBody(BaseModel):
     tag_id: int | None = None
     name: str | None = None
     category_id: int | None = None
+
+
+class BalanceGroupsBody(BaseModel):
+    """Body replacing a dataset's Balance family tree, whole set at once.
+
+    ``tree`` is the nested ``{id, label, words, mode, neg, neg_mode,
+    inherit, target, children}`` shape.
+    """
+
+    dataset_id: int
+    tree: list[dict]
+
+
+class BalanceSettingsBody(BaseModel):
+    """Body replacing a dataset's Balance solver settings."""
+
+    dataset_id: int
+    tolerance: float
+    max_repeats: int
 
 
 class ReviewTargetBody(BaseModel):
@@ -210,9 +249,10 @@ class GroundTargetBody(ReviewTargetBody):
 
 
 class ReviewRuleCreateBody(BaseModel):
-    """Body creating one custom review rule for a dataset."""
+    """Body creating one custom review rule for a prompt preset."""
 
-    dataset_id: int
+    model_type: str
+    preset_title: str
     text: str
     needs_image: bool = False
 
@@ -229,6 +269,10 @@ class ReviewRunBody(BaseModel):
 
     dataset_id: int
     caption_type: str
+    # The prompt preset holding the rules to apply (its key in src.config).
+    # Empty falls back to the preset the active model profile remembers.
+    model_type: str = ""
+    preset_title: str = ""
     media_ids: list[int] | None = None  # None = the whole dataset
     judge_profile_id: int | None = None  # None = use the loaded model
     scope: str = "all"  # all | selection | flagged | single
@@ -316,6 +360,38 @@ class MediaIdsBody(BaseModel):
     """Body carrying a list of media ids (add / remove from dataset)."""
 
     media_ids: list[int]
+
+
+class ComposeCandidatesBody(BaseModel):
+    """Body of the dataset composer's candidate page.
+
+    The whole left rail and toolbar in one payload. It travels as a body
+    rather than as query parameters because ``selected_ids`` is unbounded:
+    a library-wide "Select all" would put a hundred thousand repeated keys
+    in the query string.
+    """
+
+    offset: int = 0
+    limit: int = 60
+    tag_ids: list[int] = []
+    exclude_tag_ids: list[int] = []
+    match: str = "any"
+    favorites_only: bool = False
+    metric: str = DEFAULT_METRIC
+    min_score: float = 0.0
+    min_side: int = 0
+    exclude_blur: bool = False
+    exclude_noise: bool = False
+    media_type: str = "all"
+    hide_near_dups: bool = False
+    gaps_only: bool = False
+    similar_to_selection: bool = False
+    sort: str = "quality"
+    semantic_q: str = ""
+    selected_ids: list[int] = []
+    # "Select all" asks for the filtered id list; every other request
+    # leaves it out and gets an empty one.
+    want_ids: bool = False
 
 
 class ComposePreviewBody(BaseModel):

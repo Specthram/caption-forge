@@ -112,6 +112,10 @@ def _media_item(row) -> dict:
         "name": row["name"],
         "width": row["width"],
         "height": row["height"],
+        # Source video timing (src.sqlite_store.media.set_media_index): the
+        # duration badge and its tooltip. None on an image.
+        "duration_sec": row["duration_sec"],
+        "source_fps": row["source_fps"],
         # Virtual alias (see src.crops and src.clips); None on an ordinary
         # media. A parent plus a clip_range marks a video segment rather than
         # an image rectangle.
@@ -168,12 +172,14 @@ def count_media(dataset_ref, media_id_filter=None) -> int:
     )
 
 
-def list_media_page(
+def list_media_page(  # pylint: disable=too-many-arguments
     dataset_ref,
     offset: int,
     limit: int,
     quality_metric_selected=None,
     media_id_filter=None,
+    sort=None,
+    caption_type=None,
 ) -> list[dict]:
     """Return one page of a dataset's media as gallery dicts.
 
@@ -182,7 +188,10 @@ def list_media_page(
     :func:`src.sqlite_store.media_in_dataset_page`).
     ``quality_metric_selected`` selects the metric each card's badge shows.
     ``media_id_filter`` optionally restricts the page to a subset of media
-    (the review filter); an empty collection yields no rows.
+    (the review filter); an empty collection yields no rows. ``sort`` is one
+    of the repository's ``SORT_*`` constants, or None for the gallery's
+    file-name order. ``caption_type`` only matters to the caption-score
+    sorts, which rank on the score of that type's caption.
     """
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
@@ -195,6 +204,8 @@ def list_media_page(
             limit,
             quality_metric_selected=quality_metric_selected,
             media_id_filter=media_id_filter,
+            sort=sort,
+            caption_type=caption_type,
         )
     ]
 
@@ -781,13 +792,16 @@ def run_integrity_review(dataset_ref, key: str, caption_type: str):
 
 # --- Rule-based caption review (the Caption tab's Review sub-tab) ---
 
-# Presets seeded the first time a dataset's rules are read. The trigger-word
-# check is deterministic (safe); the two vision rules need the judge to see
-# the image, and "nothing omitted" ships off by default (noisy on terse
-# captions). ``{word}`` is filled from the dataset's first trigger word.
+# Presets seeded the first time a prompt preset's rules are read. The
+# trigger-word check is deterministic (safe); the two vision rules need the
+# judge to see the image, and "nothing omitted" ships off by default (noisy
+# on terse captions). The trigger word is *not* baked into the text: rules
+# follow the prompt preset across datasets, so the deterministic pass
+# resolves the word from the dataset being reviewed (see
+# :func:`src.caption_judge.check_det_rule`).
 _BUILTIN_RULES = (
     (
-        'The caption must contain the trigger word "{word}".',
+        "The caption must contain the dataset's trigger word.",
         "det",
         False,
         True,
@@ -809,17 +823,34 @@ _BUILTIN_RULES = (
 )
 
 
-def ensure_review_rules(dataset_ref) -> None:
-    """Seed the builtin review presets for a dataset that has no rules yet."""
-    dataset_id = _dataset_id(dataset_ref)
-    if dataset_id is None or store.has_rules(dataset_id):
+def ensure_review_rules(model_type: str, preset_title: str) -> None:
+    """Seed a prompt preset's rules the first time they are read.
+
+    A database migrated off the old per-dataset scoping carries its rules as
+    a deduplicated pool (see :func:`src.db._migrate_review_rule_scope`); that
+    pool is what a preset inherits, so the rules the user wrote survive the
+    move. With no pool, the builtin presets are seeded instead.
+    """
+    if not preset_title or store.has_rules(model_type, preset_title):
         return
-    words = [row["name"] for row in store.dataset_triggerwords(dataset_id)]
-    word = words[0] if words else "trigger"
+    inherited = store.legacy_rules()
+    if inherited:
+        for rule in inherited:
+            store.create_rule(
+                model_type,
+                preset_title,
+                rule["text"],
+                rule["kind"],
+                needs_image=rule["needs_image"],
+                enabled=rule["enabled"],
+                builtin=rule["builtin"],
+            )
+        return
     for text, kind, needs_image, enabled in _BUILTIN_RULES:
         store.create_rule(
-            dataset_id,
-            text.format(word=word),
+            model_type,
+            preset_title,
+            text,
             kind,
             needs_image=needs_image,
             enabled=enabled,
@@ -827,21 +858,26 @@ def ensure_review_rules(dataset_ref) -> None:
         )
 
 
-def review_rules(dataset_ref) -> list:
-    """Return a dataset's review rules, seeding the presets on first read."""
-    dataset_id = _dataset_id(dataset_ref)
-    if dataset_id is None:
+def review_rules(model_type: str, preset_title: str) -> list:
+    """Return a prompt preset's rules, seeding them on first read."""
+    if not preset_title:
         return []
-    ensure_review_rules(dataset_ref)
-    return store.list_rules(dataset_id)
+    ensure_review_rules(model_type, preset_title)
+    return store.list_rules(model_type, preset_title)
 
 
-def create_review_rule(dataset_ref, text: str, needs_image: bool) -> dict:
+def create_review_rule(
+    model_type: str, preset_title: str, text: str, needs_image: bool
+) -> dict:
     """Add a custom rule; its kind is vision when it needs the image."""
-    dataset_id = _dataset_id(dataset_ref)
     kind = store.KIND_VLM if needs_image else store.KIND_TEXT
     rule_id = store.create_rule(
-        dataset_id, text, kind, needs_image=needs_image, builtin=False
+        model_type,
+        preset_title,
+        text,
+        kind,
+        needs_image=needs_image,
+        builtin=False,
     )
     return store.get_rule(rule_id)
 
@@ -921,25 +957,42 @@ def reset_review_queue(dataset_ref, media_id: int = None) -> None:
         store.clear_media_findings(dataset_id, media_id)
 
 
-def review_targets(dataset_ref, caption_type: str, media_ids) -> list:
+def review_targets(
+    dataset_ref, caption_type: str, media_ids, with_media: bool = True
+) -> list:
     """Return per-media review inputs (path + current caption) for a run.
 
     Skips media with no caption revision yet (nothing to review) and, for a
-    vision pass, media with no file on disk.
+    vision pass, media with no file on disk. ``segment`` is the clip spec of a
+    *video alias* (None on anything else): the vision pass samples frames
+    inside it, so the judge reads the footage the caption describes rather
+    than the whole source take.
+
+    ``with_media`` False leaves every file unresolved (no path, no segment):
+    a run with no vision rule judges the text alone, and resolving would
+    probe the disk per media — and *render* an image crop's cached PNG — for
+    a pass that never looks at a pixel.
     """
+    specs = (
+        store.clip_specs_bulk([int(key) for key in media_ids])
+        if with_media
+        else {}
+    )
     targets = []
     for key in media_ids:
         key = str(key)
         text = read_caption(dataset_ref, key, caption_type)
         if not text.strip():
             continue
+        path = media_path(dataset_ref, key) if with_media else None
         targets.append(
             {
                 "key": key,
                 "media_id": int(key),
-                "path": media_path(dataset_ref, key),
+                "path": path,
                 "caption": text,
-                "is_video": is_video_file(media_path(dataset_ref, key) or ""),
+                "is_video": is_video_file(path or ""),
+                "segment": specs.get(int(key)),
             }
         )
     return targets
@@ -1361,21 +1414,11 @@ def media_repeats(dataset_ref, key: str) -> int:
     return store.get_media_repeats(dataset_id, int(key))
 
 
-def set_media_repeats(dataset_ref, key: str, repeats: int) -> None:
-    """Set a media's deploy repeat count (no-op when unselected)."""
-    if not key:
-        return
-    dataset_id = _dataset_id(dataset_ref)
-    if dataset_id is None:
-        return
-    store.set_media_repeats(dataset_id, int(key), repeats)
-
-
 def dataset_deploy_name(dataset_ref) -> str:
-    """Return the dataset's deploy folder name ("" when unset/unavailable).
+    """Return the dataset's deploy target path ("" when unset/unavailable).
 
-    An empty string means "use the dataset name" (see
-    :func:`src.deploy.dataset_deploy_dir`).
+    An empty string means "use the dataset name" as the folder (see
+    :func:`src.deploy.resolve_target`).
     """
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
@@ -1387,7 +1430,7 @@ def dataset_deploy_name(dataset_ref) -> str:
 
 
 def set_dataset_deploy_name(dataset_ref, name: str) -> None:
-    """Persist the dataset's deploy folder name (no-op when unselected)."""
+    """Persist the dataset's deploy target path (no-op when unselected)."""
     dataset_id = _dataset_id(dataset_ref)
     if dataset_id is None:
         return

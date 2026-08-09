@@ -51,6 +51,20 @@ SORT_QUALITY_DESC = "quality_desc"
 SORT_QUALITY_ASC = "quality_asc"
 SORT_DIMENSION_DESC = "dimension_desc"
 SORT_DIMENSION_ASC = "dimension_asc"
+# "duration" ranks videos by the length the Index chain probed into
+# media.duration_sec. It is a videos-first ordering: a media with no duration
+# (every image, and a video indexed before the column existed) sorts last in
+# *both* directions rather than interleaving with the videos.
+SORT_DURATION_DESC = "duration_desc"
+SORT_DURATION_ASC = "duration_asc"
+# "caption_score" ranks by the reference-free score of the caption a *dataset*
+# shows for the selected caption type (see src.caption_score), so it only
+# means anything on a dataset-scoped listing — the ordering itself lives in
+# :func:`src.sqlite_store.datasets._dataset_media_order`, which has the
+# dataset and the caption type to resolve the scored revision. A media with no
+# scored caption sorts last in both directions.
+SORT_CAPTION_SCORE_DESC = "caption_score_desc"
+SORT_CAPTION_SCORE_ASC = "caption_score_asc"
 
 # The non-quality sorts need no join and take no parameters.
 _STATIC_ORDER_BY = {
@@ -58,6 +72,12 @@ _STATIC_ORDER_BY = {
     SORT_DATE_ASC: "m.created_at ASC, m.id ASC",
     SORT_DIMENSION_DESC: "(m.width * m.height) DESC, m.id DESC",
     SORT_DIMENSION_ASC: "(m.width * m.height) ASC, m.id DESC",
+    SORT_DURATION_DESC: (
+        "(m.duration_sec IS NULL), m.duration_sec DESC, m.id DESC"
+    ),
+    SORT_DURATION_ASC: (
+        "(m.duration_sec IS NULL), m.duration_sec ASC, m.id DESC"
+    ),
 }
 
 # Directions of the two quality sorts.

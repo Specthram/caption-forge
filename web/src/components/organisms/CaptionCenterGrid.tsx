@@ -12,6 +12,8 @@ import { useUiStore } from "../../store/uiStore";
 import { useSelectionStore } from "../../store/selectionStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { Segmented } from "../atoms";
+import { GridSortControl } from "../molecules/GridSortControl";
+import { CAPTION_SORT_OPTIONS } from "../../lib/gridSorts";
 import { MediaCard } from "../molecules/MediaCard";
 import { VideoFpsBulkBar } from "./VideoFpsBulkBar";
 
@@ -41,10 +43,12 @@ export function CaptionCenterGrid() {
   const searchIgnoreCase = useUiStore(
     (state) => state.captionSearchIgnoreCase,
   );
+  const sort = useUiStore((state) => state.captionSort);
   const page = useUiStore((state) => state.page);
   const focusKey = useUiStore((state) => state.focusKey);
   const setDataset = useUiStore((state) => state.setDataset);
   const setCaptionType = useUiStore((state) => state.setCaptionType);
+  const setCaptionSort = useUiStore((state) => state.setCaptionSort);
   const setReviewFilter = useUiStore((state) => state.setReviewFilter);
   const setPage = useUiStore((state) => state.setPage);
   const setFocus = useUiStore((state) => state.setFocus);
@@ -80,6 +84,7 @@ export function CaptionCenterGrid() {
       quality_metric: qualityMetric,
       search,
       search_ignore_case: searchIgnoreCase,
+      sort,
     },
     datasetId != null,
   );
@@ -88,6 +93,15 @@ export function CaptionCenterGrid() {
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const pageKeys = useMemo(
     () => grid.data?.items.map((card) => card.key) ?? [],
+    [grid.data],
+  );
+  // The page's video lengths, for the duration-sort note. An alias is left
+  // out: the card shows its segment, not the source length reported here.
+  const durations = useMemo(
+    () =>
+      (grid.data?.items ?? [])
+        .filter((card) => card.is_video && !card.clip && card.duration)
+        .map((card) => card.duration as number),
     [grid.data],
   );
 
@@ -184,6 +198,13 @@ export function CaptionCenterGrid() {
             </option>
           ))}
         </select>
+
+        <GridSortControl
+          value={sort}
+          onChange={setCaptionSort}
+          options={CAPTION_SORT_OPTIONS}
+          durations={durations}
+        />
 
         <label
           style={{

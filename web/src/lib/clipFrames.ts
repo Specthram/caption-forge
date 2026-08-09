@@ -13,7 +13,8 @@
  * hundredths: at 16 fps the frame after `0:00:01.15` is `0:00:02.00`.
  */
 
-import type { ClipRange } from "../api/types";
+import type { ClipInfo, ClipRange } from "../api/types";
+import type { ZoomClip } from "../store/uiStore";
 
 /** Shortest segment, in seconds (mirrors src.clips.MIN_DURATION). */
 export const MIN_DURATION = 0.04;
@@ -257,5 +258,23 @@ export function pixelRect(
       1,
       roundHalfEven(((rect.y + rect.h) / 100) * srcH) - top,
     ),
+  };
+}
+
+/**
+ * Return what a zoom player needs to show a media *as the alias it is*.
+ *
+ * A video alias owns no file: every player streams its whole source video,
+ * so the in/out points and the rectangle have to travel with the URL or the
+ * preview shows footage the alias does not contain. Null on anything that is
+ * not an alias — an ordinary media plays as itself.
+ */
+export function zoomClip(clip: ClipInfo | null | undefined): ZoomClip | null {
+  if (!clip) return null;
+  return {
+    range: clip.range,
+    rect: clip.rect ?? null,
+    width: clip.width ?? null,
+    height: clip.height ?? null,
   };
 }

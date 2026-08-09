@@ -10,9 +10,14 @@ from contextlib import closing
 
 from src import db
 from src.sqlite_store.base import (
+    SORT_CAPTION_SCORE_ASC,
+    SORT_CAPTION_SCORE_DESC,
+    SORT_DURATION_ASC,
+    SORT_DURATION_DESC,
     _media_type_sql,
     _query_all,
     _query_one,
+    _sort_order_by,
     _write,
 )
 from src.sqlite_store.media import _VIDEO_EXTS, _media_dicts
@@ -75,8 +80,9 @@ def update_dataset(
 ) -> None:
     """Update a dataset's fields (and its ``updated_at``).
 
-    ``deploy_name`` is the deploy sub-folder name; an empty (whitespace-only)
-    value is stored as NULL, meaning "use the dataset name".
+    ``deploy_name`` is the deploy target path (relative to the deploy root,
+    its last segment naming the folder); an empty (whitespace-only) value is
+    stored as NULL, meaning "use the dataset name".
     ``deploy_resolution`` is the deploy resize target in pixels (the shortest
     image side); ``0`` disables resizing (media deployed verbatim).
     ``deploy_split_audio`` routes silent videos to a ``_NOAUDIO`` sibling
@@ -213,14 +219,33 @@ def is_media_hidden(dataset_id: int, media_id: int) -> bool:
     return bool(row["hidden"]) if row is not None else False
 
 
-def set_media_repeats(dataset_id: int, media_id: int, repeats: int) -> None:
-    """Set how many copies of a media the dataset deploys (min 1)."""
+def set_media_repeats_bulk(dataset_id: int, repeats) -> None:
+    """Write the deploy repeat count of many media at once.
+
+    The counts come from the Balance solver, which owns them: a media it
+    dropped out of the train set gets ``0``, and a deploy skips it. One
+    transaction for the whole dataset, since the solver rewrites every
+    media on each recount.
+
+    Parameters
+    ----------
+    dataset_id : int
+        The dataset whose members are rewritten.
+    repeats : dict
+        ``{media_id: count}``; counts are floored at zero.
+    """
+    rows = [
+        (max(0, int(count)), dataset_id, media_id)
+        for media_id, count in repeats.items()
+    ]
+    if not rows:
+        return
     with closing(db.connect()) as conn:
         with conn:
-            conn.execute(
+            conn.executemany(
                 "UPDATE dataset_media SET repeats = ? "
                 "WHERE dataset_id = ? AND media_id = ?",
-                (max(1, int(repeats)), dataset_id, media_id),
+                rows,
             )
 
 
@@ -231,10 +256,54 @@ def get_media_repeats(dataset_id: int, media_id: int) -> int:
         "WHERE dataset_id = ? AND media_id = ?",
         (dataset_id, media_id),
     )
-    return max(1, row["repeats"]) if row is not None else 1
+    return max(0, row["repeats"]) if row is not None else 1
 
 
-_DATASET_MEDIA_WHERE = (
+def get_balance_settings(dataset_id: int) -> dict:
+    """Return a dataset's Balance solver settings.
+
+    Returns
+    -------
+    dict
+        ``{"tolerance", "max_repeats"}`` — how many points of exposure a
+        family may sit from its target before the tab flags it, and the
+        ceiling on a media's repeat count. Defaults are returned for a
+        dataset that does not exist.
+    """
+    row = _query_one(
+        "SELECT balance_tolerance, balance_max_repeats FROM dataset "
+        "WHERE id = ?",
+        (int(dataset_id),),
+    )
+    if row is None:
+        return {"tolerance": 1.0, "max_repeats": 20}
+    return {
+        "tolerance": float(row["balance_tolerance"]),
+        "max_repeats": max(1, int(row["balance_max_repeats"])),
+    }
+
+
+def set_balance_settings(
+    dataset_id: int, tolerance: float, max_repeats: int
+) -> None:
+    """Replace a dataset's Balance solver settings (both at once)."""
+    with closing(db.connect()) as conn:
+        with conn:
+            conn.execute(
+                "UPDATE dataset SET balance_tolerance = ?, "
+                "balance_max_repeats = ?, updated_at = datetime('now') "
+                "WHERE id = ?",
+                (
+                    # Zero is a real answer: it asks for the target exactly,
+                    # and the tab then flags every family that misses it.
+                    max(0.0, min(50.0, float(tolerance))),
+                    max(1, min(100, int(max_repeats))),
+                    int(dataset_id),
+                ),
+            )
+
+
+_DATASET_MEDIA_HEAD = (
     "SELECT m.id AS id, m.sha256 AS sha256, "
     "m.file_extension AS file_extension, m.width AS width, "
     "m.height AS height, m.parent_media_id AS parent_media_id, "
@@ -243,10 +312,13 @@ _DATASET_MEDIA_WHERE = (
     # duration and frame count, and the display name says "clip", not "crop".
     "m.clip_range AS clip_range, m.clip_fps AS clip_fps, "
     "m.clip_mute AS clip_mute, "
+    # Source video timing: the duration badge and the duration sort.
+    "m.duration_sec AS duration_sec, m.source_fps AS source_fps, "
     "dm.hidden AS dm_hidden, dm.repeats AS dm_repeats "
-    "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
-    "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+    "FROM dataset_media dm JOIN media m ON m.id = dm.media_id"
 )
+_DATASET_MEDIA_TAIL = " WHERE dm.dataset_id = ? AND m.deleted_at IS NULL"
+_DATASET_MEDIA_WHERE = _DATASET_MEDIA_HEAD + _DATASET_MEDIA_TAIL
 # A crop (see src.crops) owns no media_file row, so it sorts under its
 # *parent's* file name and lands right after the image it frames instead of
 # ahead of the whole grid.
@@ -256,6 +328,89 @@ _DATASET_MEDIA_ORDER = (
     "m.parent_media_id IS NOT NULL, m.id"
 )
 _DATASET_MEDIA_SELECT = _DATASET_MEDIA_WHERE + _DATASET_MEDIA_ORDER
+
+# What a dataset *entry* lasts, which is not always what its media lasts: a
+# video alias (see src.clips) is a segment of its source, so it ranks on the
+# segment's own length, while a full video ranks on the probed container
+# duration. NULL (an image, an image crop, an unindexed video) ranks last.
+_ENTRY_DURATION_SQL = (
+    "COALESCE("
+    "json_extract(m.clip_range, '$.end') "
+    "- json_extract(m.clip_range, '$.start'), "
+    "m.duration_sec)"
+)
+_ENTRY_DURATION_ORDER = {
+    SORT_DURATION_DESC: (
+        f" ORDER BY ({_ENTRY_DURATION_SQL} IS NULL), "
+        f"{_ENTRY_DURATION_SQL} DESC, m.id DESC"
+    ),
+    SORT_DURATION_ASC: (
+        f" ORDER BY ({_ENTRY_DURATION_SQL} IS NULL), "
+        f"{_ENTRY_DURATION_SQL} ASC, m.id DESC"
+    ),
+}
+
+
+# Ranking key of the caption-score sorts: a media's mean reference-free score
+# (see src.caption_score) over the revision this *dataset* effectively shows
+# for the caption type — the pinned one, else the caption's head, the same
+# resolution as :func:`src.sqlite_store.captions.effective_revision_id`. The
+# aggregate is a joined sub-select rather than a correlated subquery so its
+# two binds sit with the other join parameters, ahead of the WHERE clause.
+_CAPTION_SCORE_JOIN = (
+    " LEFT JOIN ("
+    "SELECT c.media_id AS media_id, AVG(cs.score) AS score "
+    "FROM caption c "
+    "JOIN caption_type ct ON ct.id = c.caption_type_id AND ct.name = ? "
+    "LEFT JOIN dataset_caption dc "
+    "ON dc.caption_id = c.id AND dc.dataset_id = ? "
+    "JOIN caption_score cs ON cs.revision_id = COALESCE("
+    "CASE WHEN dc.mode = 'pinned' THEN dc.revision_id END, "
+    "c.head_revision_id) "
+    "GROUP BY c.media_id"
+    ") cscore ON cscore.media_id = m.id"
+)
+# A media whose caption was never scored ranks last in both directions, like
+# the quality and duration sorts.
+_CAPTION_SCORE_ORDER = {
+    SORT_CAPTION_SCORE_DESC: (
+        " ORDER BY (cscore.score IS NULL), cscore.score DESC, m.id DESC"
+    ),
+    SORT_CAPTION_SCORE_ASC: (
+        " ORDER BY (cscore.score IS NULL), cscore.score ASC, m.id DESC"
+    ),
+}
+
+
+def _dataset_media_order(
+    sort, quality_metric_selected=None, dataset_id=None, caption_type=None
+):
+    """Return ``(join_sql, order_sql, params)`` for a dataset grid sort.
+
+    ``sort`` is ``None`` (or an unknown key) for the grid's own default —
+    file-name order, each alias right after the media it frames (see
+    :data:`_DATASET_MEDIA_ORDER`). The duration sorts rank on the *entry*
+    duration (:data:`_ENTRY_DURATION_SQL`); the caption-score sorts join
+    :data:`_CAPTION_SCORE_JOIN`, which needs the dataset and the caption type
+    to resolve the scored revision (without them the sort has no meaning and
+    falls back to the default order); every other ``SORT_*`` constant reuses
+    the shared clauses of :func:`src.sqlite_store.base._sort_order_by`, whose
+    quality variant carries a join and one bind parameter.
+    """
+    if sort is None:
+        return "", _DATASET_MEDIA_ORDER, []
+    if sort in _ENTRY_DURATION_ORDER:
+        return "", _ENTRY_DURATION_ORDER[sort], []
+    if sort in _CAPTION_SCORE_ORDER:
+        if dataset_id is None or not caption_type:
+            return "", _DATASET_MEDIA_ORDER, []
+        return (
+            _CAPTION_SCORE_JOIN,
+            _CAPTION_SCORE_ORDER[sort],
+            [caption_type, dataset_id],
+        )
+    join, order, params = _sort_order_by(sort, quality_metric_selected)
+    return join, f" ORDER BY {order}", params
 
 
 def _media_id_filter_sql(media_id_filter):
@@ -337,13 +492,15 @@ def count_media_in_dataset(
     return row["n"] if row else 0
 
 
-def media_in_dataset_page(
+def media_in_dataset_page(  # pylint: disable=too-many-arguments
     dataset_id: int,
     offset: int,
     limit: int,
     quality_metric_selected=None,
     media_id_filter=None,
     media_type=None,
+    sort=None,
+    caption_type=None,
 ) -> list:
     """Return one page of a dataset's media as dicts (file-name order).
 
@@ -356,22 +513,37 @@ def media_in_dataset_page(
     ``media_id_filter`` optionally restricts the page to a subset of media
     (the review filter); an empty collection yields no rows. ``media_type``
     restricts it to images or videos (the Datasets grid's "Type" filter).
+    ``sort`` is one of the ``SORT_*`` constants, or None for the grid's own
+    file-name order (see :func:`_dataset_media_order`) — the ranking runs in
+    SQL because the grid pages in the database, so a page must already be
+    the right slice of the *whole* dataset. ``caption_type`` is only read by
+    the caption-score sorts, which rank on the score of the caption of that
+    type this dataset shows.
     """
     if media_id_filter is not None and not media_id_filter:
         return []
     filter_sql, filter_params = _media_id_filter_sql(media_id_filter)
     type_sql, type_params = _media_type_sql(media_type)
+    join, order, sort_params = _dataset_media_order(
+        sort,
+        quality_metric_selected,
+        dataset_id=dataset_id,
+        caption_type=caption_type,
+    )
     query = (
-        _DATASET_MEDIA_WHERE
+        _DATASET_MEDIA_HEAD
+        + join
+        + _DATASET_MEDIA_TAIL
         + filter_sql
         + type_sql
-        + _DATASET_MEDIA_ORDER
+        + order
         + " LIMIT ? OFFSET ?"
     )
     return _dataset_media_dicts(
         _query_all(
             query,
             (
+                *sort_params,
                 dataset_id,
                 *filter_params,
                 *type_params,
@@ -390,6 +562,23 @@ def media_ids_in_dataset(dataset_id: int) -> set:
         (dataset_id,),
     )
     return {row["media_id"] for row in rows}
+
+
+def dataset_media_hidden_flags(dataset_id: int) -> dict:
+    """Return ``{media_id: hidden}`` for every live media of a dataset.
+
+    One query, no disk access — unlike :func:`media_in_dataset`, which
+    stats each media's effective file. Backs the Balance tab, which needs
+    the whole dataset's ids (and whether the user hid each entry) to bucket
+    its captions without materializing a single file path.
+    """
+    rows = _query_all(
+        "SELECT dm.media_id AS media_id, dm.hidden AS hidden "
+        "FROM dataset_media dm JOIN media m ON m.id = dm.media_id "
+        "WHERE dm.dataset_id = ? AND m.deleted_at IS NULL",
+        (int(dataset_id),),
+    )
+    return {row["media_id"]: bool(row["hidden"]) for row in rows}
 
 
 def is_media_in_dataset(dataset_id: int, media_id: int) -> bool:

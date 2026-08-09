@@ -850,8 +850,10 @@ def scan_library(
     -------
     dict
         ``{"new_media", "existing", "captions_imported", "skipped"}`` counts,
-        where ``new_media`` is the number of fresh (new or recovered) media
-        and ``skipped`` the files an ``exclude`` rule kept out.
+        where ``new_media`` is the number of fresh (new or recovered) media.
+        ``skipped`` counts the files an ``exclude`` rule kept out *of those
+        the walk listed*: an excluded folder is pruned before it is entered,
+        so its contents never reach the count — nor cost anything.
     """
     library = get_library(library_id)
     summary = {
@@ -877,8 +879,15 @@ def scan_library(
         get_caption_type(caption_type_id) if import_captions else None
     )
     auto_level, rules = folder_rules_map(library_id)
+    # Excluded folders are pruned during the walk, not filtered afterwards:
+    # their files would be dropped one by one, but only after the whole tree
+    # had been listed and sorted — the expensive half of a rescan.
     files = list(
-        media.get_media_files(folder, recursive=bool(library["recursive"]))
+        media.get_media_files(
+            folder,
+            recursive=bool(library["recursive"]),
+            skip_folder=lambda rel: fr.is_excluded(rel, rules),
+        )
     )
     total = len(files)
     if progress is not None:

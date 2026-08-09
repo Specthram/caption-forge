@@ -13,11 +13,23 @@ import subprocess
 
 import pytest
 
+from server.schemas import GenerateBody
 from src import clips
 from src import deploy
 from src import sqlite_store as store
 from src import storage
 from src.settings import MAX_VIDEO_FPS, MIN_VIDEO_FPS, VIDEO_FPS_STEP
+
+
+class _Progress:
+    """Minimal stand-in for :class:`server.jobs.Progress`."""
+
+    def __call__(self, done=None, total=None, sub=None):
+        """Accept and ignore progress updates."""
+
+    def warn(self, message):
+        """Accept and ignore a non-fatal warning."""
+
 
 # The fixture source: 20 s of a 640x360 test pattern at 30 fps, with audio.
 SOURCE_SECONDS = 20
@@ -80,6 +92,82 @@ def _write_source_cv2(dest) -> None:
     writer.release()
 
 
+# The fixture tone of the audio-sync source: one second at BEEP_BASE, the
+# next 100 Hz higher, and so on — so a frequency names a source second.
+BEEP_BASE = 200
+
+
+def _write_beeping_source(dest) -> None:
+    """Write a fixture whose audio tone steps up on every second."""
+    subprocess.run(
+        [
+            clips.binary("ffmpeg"),
+            "-hide_banner",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=size={SOURCE_SIZE[0]}x{SOURCE_SIZE[1]}"
+            f":rate={SOURCE_FPS}:duration={SOURCE_SECONDS}",
+            "-f",
+            "lavfi",
+            "-i",
+            f"aevalsrc=sin(2*PI*t*({BEEP_BASE}+100*floor(t)))"
+            f":s=44100:d={SOURCE_SECONDS}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(dest),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _dominant_hz(path, skip: float = 0.15, window: float = 0.5) -> float:
+    """Return the peak frequency of a rendered clip's audio.
+
+    ``skip`` steps over the encoder's fade-in before the window is measured.
+    """
+    # pylint: disable=import-outside-toplevel  # Heavy, and only used here.
+    import io
+    import wave
+
+    import numpy as np
+
+    raw = subprocess.run(
+        [
+            clips.binary("ffmpeg"),
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-ac",
+            "1",
+            "-ar",
+            "44100",
+            "-f",
+            "wav",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    with wave.open(io.BytesIO(raw)) as handle:
+        rate = handle.getframerate()
+        samples = np.frombuffer(
+            handle.readframes(handle.getnframes()), dtype=np.int16
+        ).astype(np.float64)
+    chunk = samples[int(skip * rate) : int((skip + window) * rate)]
+    spectrum = np.abs(np.fft.rfft(chunk * np.hanning(len(chunk))))
+    return float(np.fft.rfftfreq(len(chunk), 1 / rate)[np.argmax(spectrum)])
+
+
 @pytest.fixture(name="scenario")
 def _scenario(store_db, monkeypatch, tmp_path):
     """Seed one real video in a library and a dataset, with a deploy root."""
@@ -105,6 +193,14 @@ def _scenario(store_db, monkeypatch, tmp_path):
     }
 
 
+@pytest.fixture(autouse=True)
+def _flat_layout(scenario):
+    """Assert on flat paths; the repeat-folder layout is covered elsewhere."""
+    store.set_deploy_target(
+        scenario["dataset_id"], layout=deploy.LAYOUT_COPIES
+    )
+
+
 def _item(clip_id: int, scenario: dict, resolution: int = 0) -> dict:
     """Return the deploy item the routes build for a clip."""
     spec = store.clip_spec(clip_id)
@@ -112,6 +208,10 @@ def _item(clip_id: int, scenario: dict, resolution: int = 0) -> dict:
         "key": str(clip_id),
         "path": store.effective_file(clip_id),
         "ext": "txt",
+        "caption": storage.read_caption(
+            scenario["dataset_id"], str(clip_id), "txt"
+        )
+        or "a test pattern",
         "hidden": False,
         "sha256": store.get_clip(clip_id)["sha256"],
         "file_ext": deploy.deployed_ext("mp4", True, resolution, True),
@@ -191,6 +291,32 @@ class TestDeployAClip:
 
         caption = scenario["deploy_root"] / "motion" / f"{sha}.txt"
         assert caption.read_text(encoding="utf-8") == "a test pattern"
+
+    def test_the_audio_is_the_segment_the_editor_chose(self, tmp_path):
+        """The sound rendered is the one heard at the in point.
+
+        The fixture steps its tone up every second, so the dominant
+        frequency of the cut names the source second it was taken from.
+        Before the audio had its own trim, ffmpeg muxed whatever the
+        pre-roll seek decoded — five seconds early, at the right length.
+        """
+        source = tmp_path / "beeps.mp4"
+        _write_beeping_source(source)
+        dest = tmp_path / "cut.mp4"
+        spec = {
+            "range": {"start": 12.0, "end": 15.0},
+            "rect": {"x": 0, "y": 0, "w": 100, "h": 100},
+            "fps": 16.0,
+            "mute": False,
+        }
+
+        subprocess.run(
+            clips.render_argv(str(source), str(dest), spec),
+            check=True,
+            capture_output=True,
+        )
+
+        assert _dominant_hz(dest) == pytest.approx(BEEP_BASE + 100 * 12, 60)
 
     def test_muting_drops_the_audio_track(self, scenario):
         """The flag reaches ffmpeg, and the rendered file has no audio."""
@@ -280,6 +406,7 @@ class TestDeployAPlainVideo:
             "key": str(scenario["media_id"]),
             "path": media["eff_path"],
             "ext": "txt",
+            "caption": "a moving square",
             "hidden": False,
             "sha256": media["sha256"],
             "file_ext": deploy.deployed_ext("mp4", True, resolution),
@@ -468,6 +595,64 @@ class TestFrameExactCut:
 
         assert anchor < 1 / 30.0
         assert anchor > 0.0
+
+
+class TestGenerationScopesTheAlias:
+    """The generation job hands the captioner the alias's own segment.
+
+    The sampling engine is proven below; this covers the wiring above it,
+    where an alias's *path* is its whole source video and only the segment
+    tells the captioner which part of it the alias is.
+    """
+
+    def _captioned(self, scenario, monkeypatch, media_id):
+        """Run the generation body on one media; return the video call."""
+        # pylint: disable=import-outside-toplevel  # torch is a heavy import.
+        from server.runners.generate import generate_body
+        from src import captioner
+
+        calls = []
+
+        def _video(path, prompt, temperature, seed, **kwargs):
+            # pylint: disable=unused-argument
+            calls.append({"path": path, "segment": kwargs.get("segment")})
+            return "a caption."
+
+        monkeypatch.setattr(captioner, "generate_captions_for_video", _video)
+        body = GenerateBody(
+            dataset_id=scenario["dataset_id"],
+            caption_type="txt",
+            media_ids=[media_id],
+            prompt="describe",
+            video_prompt="describe the clip",
+            profile_id=None,
+            recaption=True,
+        )
+        generate_body(body)(_Progress())
+        return calls[0]
+
+    def test_an_alias_carries_its_segment(self, scenario, monkeypatch):
+        """The clip's in/out points and rectangle reach the captioner."""
+        clip_id = store.create_clip(
+            scenario["media_id"],
+            {"start": 2.0, "end": 4.0},
+            rect={"x": 0, "y": 0, "w": 50, "h": 100},
+            fps=16.0,
+        )
+        store.add_media_to_dataset(scenario["dataset_id"], clip_id)
+
+        call = self._captioned(scenario, monkeypatch, clip_id)
+
+        # The path is the whole take — a segment is virtual until deploy.
+        assert call["path"] == str(scenario["source"])
+        assert call["segment"]["range"]["start"] == pytest.approx(2.0, abs=0.1)
+        assert call["segment"]["rect"]["w"] == pytest.approx(50.0)
+
+    def test_a_plain_video_carries_none(self, scenario, monkeypatch):
+        """An ordinary video is captioned over its own head, as before."""
+        call = self._captioned(scenario, monkeypatch, scenario["media_id"])
+
+        assert call["segment"] is None
 
 
 class TestCaptionSampling:

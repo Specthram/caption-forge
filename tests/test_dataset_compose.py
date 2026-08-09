@@ -108,6 +108,43 @@ class TestNearDuplicate:
         assert dataset_compose.near_duplicate(corpus, 2, []) is None
 
 
+class TestBatchedComparisons:
+    """The batched lookups the candidate loop runs on."""
+
+    def test_nearest_reference_matches_the_single_shot_cosine(self):
+        """The tiled product agrees with the per-candidate dict."""
+        corpus = _corpus(
+            [_media(1)], [_media(2), _media(3)], {1: 0.0, 2: 30.0, 3: 70.0}
+        )
+        nearest = dataset_compose.nearest_reference(corpus, [2, 3], [1])
+        assert nearest[2][0] == 1
+        assert nearest[2][1] == pytest.approx(math.cos(math.radians(30)))
+        assert nearest[3][1] == pytest.approx(math.cos(math.radians(70)))
+
+    def test_a_selected_candidate_is_not_its_own_reference(self):
+        """A picked media sits in both sets; its own cosine is masked."""
+        corpus = _corpus([], [_media(1), _media(2)], {1: 0.0, 2: 40.0})
+        nearest = dataset_compose.nearest_reference(corpus, [1, 2], [1, 2])
+        assert nearest[1] == (2, pytest.approx(math.cos(math.radians(40))))
+
+    def test_a_lone_reference_set_yields_nothing(self):
+        """A candidate compared only against itself has no nearest."""
+        corpus = _corpus([], [_media(1)], {1: 0.0})
+        assert dataset_compose.nearest_reference(corpus, [1], [1]) == {}
+
+    def test_hash_twin_map_only_pairs_with_the_references(self):
+        """Two twins outside the reference set raise nothing."""
+        hashes = {media_id: ("f" * 16, "e" * 16) for media_id in (1, 2, 3)}
+        corpus = _corpus(
+            [_media(1)],
+            [_media(2), _media(3)],
+            {1: 0.0, 2: 80.0, 3: 80.0},
+            hashes,
+        )
+        twins = dataset_compose.hash_twin_map(corpus, [2, 3], [1])
+        assert twins == {2: {1}, 3: {1}}
+
+
 class TestDiversityGain:
     """Tests for :func:`dataset_compose.diversity_gain`."""
 
@@ -244,6 +281,36 @@ class TestCandidates:
         rows = dataset_compose.candidates(corpus, filters, set())
         assert [row["name"] for row in rows] == ["a.png", "b.png"]
 
+    def test_the_dataset_media_are_candidates_too(self):
+        """The composer opens on the set as it stands, flagged and ticked."""
+        member, other = _media(1), _media(2)
+        corpus = _corpus([member], [member, other], {1: 0.0, 2: 90.0})
+        rows = dataset_compose.candidates(
+            corpus, dataset_compose.Filters(), {1}
+        )
+        assert {row["id"]: row["in_dataset"] for row in rows} == {
+            1: True,
+            2: False,
+        }
+
+    def test_a_member_under_the_floor_leaves_the_grid_too(self):
+        """A slider moves the whole grid, the dataset's own media included."""
+        member = _media(1, quality_scores={"musiq": 20.0})
+        other = _media(2, quality_scores={"musiq": 90.0})
+        corpus = _corpus([member], [member, other], {1: 0.0, 2: 90.0})
+        filters = dataset_compose.Filters(metric="musiq", min_score=60.0)
+        rows = dataset_compose.candidates(corpus, filters, {1})
+        assert [row["id"] for row in rows] == [2]
+
+    def test_a_fresh_pick_stays_pinned_through_the_filters(self):
+        """What was ticked in this session never vanishes under a slider."""
+        member = _media(1, quality_scores={"musiq": 20.0})
+        fresh = _media(2, quality_scores={"musiq": 20.0})
+        corpus = _corpus([member], [member, fresh], {1: 0.0, 2: 90.0})
+        filters = dataset_compose.Filters(metric="musiq", min_score=60.0)
+        rows = dataset_compose.candidates(corpus, filters, {1, 2})
+        assert [row["id"] for row in rows] == [2]
+
     def test_a_semantic_query_keeps_the_best_matches(self):
         """The relevance map narrows the pool to its top fraction."""
         pool = [_media(i) for i in range(2, 12)]
@@ -267,26 +334,40 @@ class TestCandidates:
 class TestPreview:
     """Tests for :func:`dataset_compose.preview`."""
 
-    def test_an_empty_selection_projects_the_dataset_itself(self):
-        """With nothing picked the delta is exactly zero."""
+    def test_the_untouched_selection_projects_the_dataset_itself(self):
+        """Opened and left alone, the picker projects a zero delta."""
         dataset = [_media(1), _media(2)]
-        corpus = _corpus(dataset, [], {1: 0.0, 2: 60.0})
-        result = dataset_compose.preview(corpus, set(), "musiq", {}, {})
+        corpus = _corpus(dataset, dataset, {1: 0.0, 2: 60.0})
+        result = dataset_compose.preview(corpus, {1, 2}, "musiq", {}, {})
         assert result["delta"] == pytest.approx(0.0)
-        assert result["size"]["total"] == 2
+        assert result["size"] == {
+            **result["size"],
+            "base": 2,
+            "picked": 0,
+            "total": 2,
+        }
+
+    def test_unticking_a_member_shrinks_the_projected_dataset(self):
+        """Taking a tick back is how a media leaves the set."""
+        dataset = [_media(1), _media(2)]
+        corpus = _corpus(dataset, dataset, {1: 0.0, 2: 60.0})
+        result = dataset_compose.preview(corpus, {1}, "musiq", {}, {})
+        assert result["size"]["total"] == 1
+        assert result["size"]["base"] == 1
 
     def test_a_strong_pick_lifts_the_projected_score(self):
         """Adding a high-quality, distant image raises the grade."""
         dataset = [_media(1, quality_scores={"musiq": 40.0})]
-        pool = [_media(2, quality_scores={"musiq": 75.0})]
+        pool = dataset + [_media(2, quality_scores={"musiq": 75.0})]
         corpus = _corpus(dataset, pool, {1: 0.0, 2: 90.0})
-        result = dataset_compose.preview(corpus, {2}, "musiq", {}, {})
+        result = dataset_compose.preview(corpus, {1, 2}, "musiq", {}, {})
         assert result["delta"] > 0
 
     def test_a_duplicate_pick_costs_the_hygiene_pillar(self):
-        """Each selected near-duplicate is penalised and announced."""
-        corpus = _corpus([_media(1)], [_media(2)], {1: 0.0, 2: 1.0})
-        result = dataset_compose.preview(corpus, {2}, "musiq", {}, {})
+        """A selected near-duplicate pair is penalised once, and announced."""
+        dataset = [_media(1)]
+        corpus = _corpus(dataset, dataset + [_media(2)], {1: 0.0, 2: 1.0})
+        result = dataset_compose.preview(corpus, {1, 2}, "musiq", {}, {})
         assert result["pillars"]["duplicates"] == 1
         assert result["pillars"]["hygiene"] == pytest.approx(
             100.0 - dataset_compose.HYGIENE_PENALTY
@@ -296,16 +377,19 @@ class TestPreview:
     def test_a_balanced_selection_says_so(self):
         """Nothing to flag yields the single green advice card."""
         dataset = [_media(i, quality_scores={"musiq": 90.0}) for i in (1, 2)]
-        corpus = _corpus(dataset, [], {1: 0.0, 2: 90.0})
-        result = dataset_compose.preview(corpus, set(), "musiq", {}, {})
+        corpus = _corpus(dataset, dataset, {1: 0.0, 2: 90.0})
+        result = dataset_compose.preview(corpus, {1, 2}, "musiq", {}, {})
         assert [row["tone"] for row in result["advice"]] == ["ok"]
 
     def test_framing_splits_the_dataset_from_the_selection(self):
         """The stacked bar knows what is already in and what is added."""
         buckets = {"face": ["portrait"], "full_body": ["full_body"]}
         tags = {1: ["portrait"], 2: ["full_body"]}
-        corpus = _corpus([_media(1)], [_media(2)], {1: 0.0, 2: 90.0})
-        result = dataset_compose.preview(corpus, {2}, "musiq", tags, buckets)
+        dataset = [_media(1)]
+        corpus = _corpus(dataset, dataset + [_media(2)], {1: 0.0, 2: 90.0})
+        result = dataset_compose.preview(
+            corpus, {1, 2}, "musiq", tags, buckets
+        )
         rows = {row["bucket"]: row for row in result["framing"]}
         assert rows["face"]["base"] == 1 and rows["face"]["added"] == 0
         assert rows["full_body"]["base"] == 0
@@ -314,8 +398,8 @@ class TestPreview:
     def test_the_size_bar_flags_an_oversized_set(self):
         """Past the recommended maximum the bar goes over."""
         dataset = [_media(i) for i in range(1, 4)]
-        corpus = _corpus(dataset, [], {i: i * 30.0 for i in range(1, 4)})
+        corpus = _corpus(dataset, dataset, {i: i * 30.0 for i in range(1, 4)})
         result = dataset_compose.preview(
-            corpus, set(), "musiq", {}, {}, size_range=(1, 2)
+            corpus, {1, 2, 3}, "musiq", {}, {}, size_range=(1, 2)
         )
         assert result["size"]["over"] is True

@@ -8,18 +8,15 @@ import { Button, Segmented } from "../components/atoms";
 import { TagFilter } from "../components/molecules/TagFilter";
 import type { SelectedTag } from "../components/molecules/TagFilter";
 import { LibraryMediaCard } from "../components/molecules/LibraryMediaCard";
+import { GridSortControl } from "../components/molecules/GridSortControl";
+import { zoomClip } from "../lib/clipFrames";
+import { LIBRARY_SORT_OPTIONS } from "../lib/gridSorts";
 import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
 import { WD14Panel } from "../components/organisms/WD14Panel";
 import { useToggleFavorite } from "../api/hooks";
 import { MEDIA_TYPES } from "../lib/mediaTypes";
 
 const PAGE = 60;
-
-const SORTS = [
-  { value: "date_desc", label: "Newest" },
-  { value: "quality_desc", label: "Quality ↓" },
-  { value: "dimension_desc", label: "Largest" },
-];
 
 export function MediaView() {
   const qualityMetric = useUiStore((state) => state.qualityMetric);
@@ -73,6 +70,14 @@ export function MediaView() {
     () => grid.data?.items.map((card) => card.key) ?? [],
     [grid.data],
   );
+  // The page's video lengths, for the duration-sort note.
+  const durations = useMemo(
+    () =>
+      (grid.data?.items ?? [])
+        .filter((card) => card.duration)
+        .map((card) => card.duration as number),
+    [grid.data],
+  );
 
   // Media were removed since the last session: a restored page past the end
   // of the set would paint an empty grid.
@@ -118,17 +123,12 @@ export function MediaView() {
               { value: "any", label: "Any" },
             ]}
           />
-          <select
+          <GridSortControl
             value={sort}
-            onChange={(event) => setSort(event.target.value)}
-            style={selectStyle}
-          >
-            {SORTS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+            onChange={setSort}
+            options={LIBRARY_SORT_OPTIONS}
+            durations={durations}
+          />
           <select
             value={mediaType}
             onChange={(event) => setMediaType(event.target.value)}
@@ -207,7 +207,12 @@ export function MediaView() {
                 focused={focusKey === card.key}
                 onFocus={() => setFocusKey(card.key)}
                 onZoom={() =>
-                  openZoom(`/api/media/${card.key}/file`, card.name, card.is_video)
+                  openZoom(
+                    `/api/media/${card.key}/file`,
+                    card.name,
+                    card.is_video,
+                    zoomClip(card.clip),
+                  )
                 }
                 onToggleFav={() => toggleFav.mutate(card.key)}
               />

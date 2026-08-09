@@ -30,6 +30,41 @@ class TestGetMediaFiles:
             str(tmp_path / "sub" / "b.jpg"),
         ]
 
+    def _make_deep_tree(self, tmp_path):
+        """Create a tree whose ``sys`` branch is two folders deep."""
+        (tmp_path / "a.png").write_bytes(b"x")
+        (tmp_path / "sys" / "deep").mkdir(parents=True)
+        (tmp_path / "sys" / "junk.png").write_bytes(b"y")
+        (tmp_path / "sys" / "deep" / "junk2.png").write_bytes(b"z")
+
+    def test_skip_folder_prunes_the_whole_subtree(self, tmp_path):
+        """A skipped folder contributes none of its files, at any depth."""
+        self._make_deep_tree(tmp_path)
+
+        found = get_media_files(
+            tmp_path, recursive=True, skip_folder=lambda rel: rel == "sys"
+        )
+
+        assert found == [str(tmp_path / "a.png")]
+
+    def test_a_pruned_folder_is_never_entered(self, tmp_path):
+        """Proof it prunes instead of filtering: the walk never goes in.
+
+        A filter-afterwards implementation would still have listed
+        ``sys/deep`` and asked about it — which is the whole cost an excluded
+        folder is meant to save.
+        """
+        self._make_deep_tree(tmp_path)
+        asked = []
+
+        def skip(rel):
+            asked.append(rel)
+            return rel == "sys"
+
+        get_media_files(tmp_path, recursive=True, skip_folder=skip)
+
+        assert asked == ["sys"]
+
 
 class TestCaptionPath:
     """Tests for :func:`caption_path`."""

@@ -241,6 +241,13 @@ class TestListCrops:
 class TestDeployACrop:
     """The rectangle becomes pixels only when the dataset is deployed."""
 
+    @pytest.fixture(autouse=True)
+    def _flat_layout(self, client):
+        """Assert on a flat path; the repeat layouts have their own tests."""
+        store.set_deploy_target(
+            client[1]["dataset_id"], layout=deploy.LAYOUT_COPIES
+        )
+
     def test_the_deployed_file_holds_the_cropped_image(self, client):
         """No physical file existed until deploy; now the PNG is the crop."""
         test_client, scenario = client

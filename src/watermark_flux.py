@@ -49,11 +49,13 @@ SOURCE_LOCAL = "local"
 # The FLUX.2 hard cap: a crop is never sent larger than this on any side.
 MAX_EDIT_SIDE = 1536
 
-# klein is step-distilled to four inference steps; the KV variant is the same
-# body tuned for quick edits. These are the knobs the pipe call needs and the
-# single place to retune once the weights are exercised end to end.
-_STEPS = 4
-_GUIDANCE = 1.0
+# Fallbacks when the prefs carry no schedule: the plain klein pipeline is not
+# step-distilled (its reference example runs 50 steps at guidance 4.0), and a
+# 4-step run returns a crop barely distinguishable from the input. The KV
+# quick-edit variant *is* distilled — 4 steps is enough there — so the rail
+# exposes both knobs instead of hard-coding one schedule for every variant.
+_STEPS = 28
+_GUIDANCE = 4.0
 
 # (model, precision, kv) -> official repo id. KV exists only for 9B std/fp8;
 # nvfp4 and 4B never carry it (handoff rule). Standard repos capitalise the
@@ -85,6 +87,7 @@ _ENCODER_REPOS = {
 _lock = threading.Lock()
 _pipe = None  # pylint: disable=invalid-name
 _pipe_key = None  # pylint: disable=invalid-name
+_pipe_label = None  # pylint: disable=invalid-name
 
 
 # --- Preference resolution (pure, no torch) --------------------------------
@@ -373,13 +376,15 @@ def load_model(prefs) -> None:
     model, precision, KV flag or source) so switching the rail takes effect on
     the next scan. Raises when the combo is invalid or a local file is missing.
     """
-    global _pipe, _pipe_key  # pylint: disable=global-statement
+    # pylint: disable=global-statement
+    global _pipe, _pipe_key, _pipe_label
     key = _pipe_identity(prefs)
     with _lock:
         if _pipe is not None and _pipe_key == key:
             return
         _pipe = None
         _pipe_key = None
+        _pipe_label = None
         if prefs.get("source") == SOURCE_LOCAL:
             pipe = _load_local(prefs)
         else:
@@ -387,14 +392,27 @@ def load_model(prefs) -> None:
         pipe.enable_model_cpu_offload()
         _pipe = pipe
         _pipe_key = key
+        _pipe_label = model_label(prefs)
+
+
+def is_loaded() -> bool:
+    """Return whether a klein pipeline is currently resident."""
+    return _pipe is not None
+
+
+def loaded_label():
+    """Return the resident pipeline's short label, or ``None``."""
+    return _pipe_label
 
 
 def unload_model() -> None:
     """Drop the pipeline so it never starves the next model of VRAM."""
-    global _pipe, _pipe_key  # pylint: disable=global-statement
+    # pylint: disable=global-statement
+    global _pipe, _pipe_key, _pipe_label
     with _lock:
         _pipe = None
         _pipe_key = None
+        _pipe_label = None
     try:
         import torch  # pylint: disable=import-outside-toplevel
 
@@ -410,20 +428,36 @@ def unload_model() -> None:
 # FLUX.2's image processor rejects any side below this; a thin watermark strip
 # (e.g. a wide 336x48 logo) would otherwise fail the edit.
 _MIN_EDIT_SIDE = 64
+# Both klein pipelines floor every side to a multiple of ``vae_scale_factor *
+# 2`` and *crop* the reference down to it. Sending a side that is not a
+# multiple therefore silently shaves up to 31 px off the crop, and the patch
+# comes back misaligned — so the target is snapped here instead.
+_EDIT_MULTIPLE = 32
+# The pipelines downscale any reference above this area to it. Staying under
+# it keeps the returned image the exact size that was asked for.
+_MAX_EDIT_AREA = 1024 * 1024
 
 
 def _target_size(crop_w: int, crop_h: int, max_res: int, res_side: str):
-    """Return the size the crop is sent at: chosen side <= cap, ratio kept.
+    """Return the size the crop is sent at: chosen side = cap, ratio kept.
 
-    Downscales so the chosen side fits the cap, then guarantees *both* sides
-    reach :data:`_MIN_EDIT_SIDE` — a thin strip is scaled up (ratio kept) until
-    its short side clears the floor, and only a truly extreme aspect ratio is
-    stretched (the long side clamped to the cap). Each side is snapped to a
-    multiple of 16 (the FLUX.2 VAE stride) and clamped to ``[64, cap]``.
+    The crop is scaled — **up as well as down** — so the chosen side lands on
+    the cap: FLUX.2 is trained around a megapixel, and a small watermark crop
+    sent at its native 200x60 comes back essentially unedited. The other side
+    is then held under :data:`MAX_EDIT_SIDE` and the whole thing under
+    :data:`_MAX_EDIT_AREA` (the pipeline's own ceiling), each side snapped to a
+    multiple of :data:`_EDIT_MULTIPLE` and floored at :data:`_MIN_EDIT_SIDE`.
+    The aspect ratio is kept throughout.
     """
     cap = max(_MIN_EDIT_SIDE, min(int(max_res), MAX_EDIT_SIDE))
     chosen = max(crop_w, crop_h) if res_side == "long" else min(crop_w, crop_h)
-    scale = min(1.0, cap / float(max(1, chosen)))
+    scale = cap / float(max(1, chosen))
+    longest = max(crop_w, crop_h) * scale
+    if longest > MAX_EDIT_SIDE:
+        scale *= MAX_EDIT_SIDE / longest
+    area = (crop_w * scale) * (crop_h * scale)
+    if area > _MAX_EDIT_AREA:
+        scale *= (_MAX_EDIT_AREA / area) ** 0.5
     width, height = crop_w * scale, crop_h * scale
     shortest = min(width, height)
     if shortest < _MIN_EDIT_SIDE:
@@ -431,30 +465,60 @@ def _target_size(crop_w: int, crop_h: int, max_res: int, res_side: str):
         width, height = width * boost, height * boost
 
     def _snap(value: float) -> int:
-        return max(_MIN_EDIT_SIDE, min(cap, int(round(value)) // 16 * 16))
+        step = _EDIT_MULTIPLE
+        snapped = int(round(value / step)) * step
+        return max(_MIN_EDIT_SIDE, min(MAX_EDIT_SIDE, snapped))
 
     return _snap(width), _snap(height)
 
 
-def _run_pipe(pipe, image, prompt: str, seed):
+def _run_pipe(pipe, image, prompt: str, seed, steps: int, guidance: float):
     """Run one FLUX.2 klein image edit and return the PIL result.
 
-    The single spot the diffusers call lives, so retuning steps/guidance or the
-    editing argument name once weights are exercised touches only here.
+    The single spot the diffusers call lives. ``height``/``width`` are pinned
+    to the size actually sent so the result always comes back at the crop's
+    aspect ratio, whatever the pipeline would have defaulted to.
     """
     import torch  # pylint: disable=import-outside-toplevel
 
     generator = None
     if seed is not None:
         generator = torch.Generator(_device()).manual_seed(int(seed))
+    width, height = image.size
     result = pipe(
         prompt=prompt or "remove any watermark, logo or brand",
         image=image,
-        num_inference_steps=_STEPS,
-        guidance_scale=_GUIDANCE,
+        height=height,
+        width=width,
+        num_inference_steps=max(1, int(steps)),
+        guidance_scale=float(guidance),
         generator=generator,
     )
     return result.images[0]
+
+
+def _edit_crop(pipe, crop, resolution, instruction, schedule):
+    """Return ``crop`` FLUX-edited, back at its original pixel size.
+
+    The crop travels to the model at :func:`_target_size` (scaled up or down,
+    ratio kept) and the result is scaled back, so the caller only ever deals in
+    source pixels. ``resolution`` is ``(max_res, res_side)``, ``instruction``
+    is ``(prompt, seed)`` and ``schedule`` is ``(steps, guidance)``.
+    """
+    # pylint: disable=import-outside-toplevel
+    from PIL import Image
+
+    crop_w, crop_h = crop.size
+    target = _target_size(crop_w, crop_h, *resolution)
+    sent = (
+        crop
+        if target == (crop_w, crop_h)
+        else crop.resize(target, Image.Resampling.LANCZOS)
+    )
+    edited = _run_pipe(pipe, sent, *instruction, *schedule)
+    if edited.size != (crop_w, crop_h):
+        edited = edited.resize((crop_w, crop_h), Image.Resampling.LANCZOS)
+    return edited
 
 
 def edit(
@@ -465,6 +529,8 @@ def edit(
     seed=None,
     max_res: int = 1024,
     res_side: str = "long",
+    steps: int = _STEPS,
+    guidance: float = _GUIDANCE,
 ):
     """Return the FLUX-edited patch (PIL image) for one watermark box.
 
@@ -489,19 +555,9 @@ def edit(
         box, width, height, dilate_px + cover_px
     )
     crop = image.crop((left, top, right, bottom))
-    crop_w, crop_h = crop.size
-    target = _target_size(crop_w, crop_h, max_res, res_side)
-    # pylint: disable=import-outside-toplevel
-    from PIL import Image
-
-    sent = (
-        crop
-        if target == (crop_w, crop_h)
-        else crop.resize(target, Image.Resampling.LANCZOS)
+    edited = _edit_crop(
+        pipe, crop, (max_res, res_side), (prompt, seed), (steps, guidance)
     )
-    edited = _run_pipe(pipe, sent, prompt, seed)
-    if edited.size != (crop_w, crop_h):
-        edited = edited.resize((crop_w, crop_h), Image.Resampling.LANCZOS)
     # Keep the box grown by PATCH_COVER_PX (the pasted region); the extra
     # dilate_px around it was context only.
     inner = wm_compose.dilated_pixel_rect(box, width, height, cover_px)

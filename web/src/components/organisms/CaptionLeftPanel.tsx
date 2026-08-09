@@ -11,12 +11,14 @@
  * each file the one its media type calls for.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   useDatasetMediaCounts,
   useDatasets,
   useDeletePrompt,
   useDeploy,
+  useDeployStatus,
   useGenerate,
   useGroundingEnabled,
   useLoadProfile,
@@ -27,16 +29,17 @@ import {
   useReplaceAll,
   useReplacePreview,
   useSavePrompt,
+  useScoreDataset,
   useUndeploy,
   useUpdateDataset,
 } from "../../api/hooks";
 import type { JobSnapshot } from "../../api/types";
-import { colors, font } from "../../design/tokens";
+import { colors, deployColor, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobList, useJobsStore } from "../../store/jobsStore";
 import { api } from "../../api/client";
-import { Button, Label, Spinner } from "../atoms";
+import { Button, Dot, Label, Spinner } from "../atoms";
 import { ProfileSelector } from "./ProfileSelector";
 
 /**
@@ -115,7 +118,10 @@ export function CaptionLeftPanel() {
   const counts = useDatasetMediaCounts(datasetId);
   const promptTabIsVideo = gen.promptTab === "vid";
   const [selectedTitle, setSelectedTitle] = useState("");
+  // The `profile:remembered preset` pair the prompts were last synced from.
+  const syncedRef = useRef<string | null>(null);
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  const [scoreJobId, setScoreJobId] = useState<string | null>(null);
   const [replaceWith, setReplaceWith] = useState("");
   const replacePreview = useReplacePreview(
     datasetId,
@@ -124,6 +130,8 @@ export function CaptionLeftPanel() {
     ignoreCase,
   );
   const replaceAll = useReplaceAll();
+  const scoreDataset = useScoreDataset();
+  const client = useQueryClient();
   // Editing the search clears the previous "Replaced N" result line.
   const editSearch = (apply: () => void) => {
     if (replaceAll.isSuccess) {
@@ -168,6 +176,28 @@ export function CaptionLeftPanel() {
   const reviewJob = useJobsStore((state) =>
     reviewJobId ? state.jobs[reviewJobId] : undefined,
   );
+  // A dataset-wide caption scoring, from here or from the Datasets report —
+  // the button reflects whichever is running, and its end refreshes the grid
+  // (the caption-score sorts rank on what it just wrote).
+  const scoreJob = jobs.find(
+    (job) =>
+      job.type === "caption-score" &&
+      (job.state === "queued" || job.state === "running"),
+  );
+  const scoreDone = useJobsStore((state) =>
+    scoreJobId ? state.jobs[scoreJobId]?.state : undefined,
+  );
+  useEffect(() => {
+    if (!scoreJobId || scoreDone === "queued" || scoreDone === "running") {
+      return;
+    }
+    if (scoreDone) {
+      client.invalidateQueries({ queryKey: ["caption-grid"] });
+      client.invalidateQueries({ queryKey: ["media-detail"] });
+      client.invalidateQueries({ queryKey: ["caption-score-report"] });
+      setScoreJobId(null);
+    }
+  }, [scoreJobId, scoreDone, client]);
 
   // A generate-with-review job just finished → jump the user to the Review
   // sub-tab where the pending findings are waiting.
@@ -184,16 +214,22 @@ export function CaptionLeftPanel() {
   // Selecting a profile applies the preset it last used (auto-remembered) as
   // the panel's current prompts — both texts — falling back to the first.
   useEffect(() => {
-    if (prompts.data) {
-      const list = prompts.data.prompts;
-      const preset =
-        list.find((p) => p.title === active?.prompt) ?? list[0];
-      gen.set({
-        prompt: preset?.prompt ?? "",
-        promptVid: preset?.video_prompt ?? "",
-      });
-      setSelectedTitle(preset?.title ?? "");
-    }
+    if (!prompts.data) return;
+    const list = prompts.data.prompts;
+    const key = `${active?.id ?? ""}:${active?.prompt ?? ""}`;
+    // The list re-fetches on every save or delete. Re-applying it then would
+    // snap the select back to the profile's older preset (and overwrite the
+    // texts with it), so only a profile — or the preset it remembers —
+    // drives a re-sync; a live selection that still exists is kept.
+    const stillThere = list.some((p) => p.title === selectedTitle);
+    if (syncedRef.current === key && stillThere) return;
+    syncedRef.current = key;
+    const preset = list.find((p) => p.title === active?.prompt) ?? list[0];
+    gen.set({
+      prompt: preset?.prompt ?? "",
+      promptVid: preset?.video_prompt ?? "",
+    });
+    setSelectedTitle(preset?.title ?? "");
     // Only re-sync when the presets or the active profile change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prompts.data, active?.id, active?.prompt]);
@@ -255,15 +291,23 @@ export function CaptionLeftPanel() {
   const saveCopy = () => {
     if (!modelType) return;
     const title = window.prompt("Save prompt as:", `${selectedTitle} copy`);
-    if (title) {
-      savePrompt.mutate({
+    if (!title) return;
+    savePrompt.mutate(
+      {
         model_type: modelType,
         title,
         prompt: gen.prompt,
         video_prompt: gen.promptVid,
-      });
-      setSelectedTitle(title);
-    }
+      },
+      {
+        // A saved preset becomes the selected one — and the profile's
+        // remembered one, so it is still selected next session.
+        onSuccess: () => {
+          setSelectedTitle(title);
+          if (active) rememberPrompt.mutate({ id: active.id, title });
+        },
+      },
+    );
   };
 
   return (
@@ -565,6 +609,52 @@ export function CaptionLeftPanel() {
         )}
       </Section>
 
+      <Section title="Caption score">
+        <Button
+          block
+          disabled={datasetId == null || tagsType || !!scoreJob ||
+            scoreDataset.isPending}
+          title={
+            tagsType
+              ? "Tags are scored from the Media tab, not here"
+              : "Score every caption of this dataset with the three encoders"
+          }
+          onClick={() => {
+            if (datasetId == null) return;
+            scoreDataset.mutate(
+              { dataset_id: datasetId, caption_type: captionType },
+              { onSuccess: (result) => setScoreJobId(result.job_id) },
+            );
+          }}
+        >
+          {scoreJob ? scoreJob.sub || "Scoring…" : "◎ Score all captions"}
+        </Button>
+        {scoreJob && (
+          <Button
+            variant="danger"
+            block
+            style={{ marginTop: 6 }}
+            onClick={() =>
+              api.post(`/jobs/${scoreJob.id}/stop`).catch(() => {})
+            }
+          >
+            ■ Stop scoring
+          </Button>
+        )}
+        <div
+          style={{
+            marginTop: 6,
+            fontSize: 10,
+            color: colors.textFaint,
+            lineHeight: 1.5,
+          }}
+        >
+          Reference-free, no LLM: every image caption of the current type is
+          rated 0-100 by SigLIP2, CLIP and BLIP. Rank the grid on the result
+          with the “caption score” sorts. Videos are skipped.
+        </div>
+      </Section>
+
       <Section title="Search & replace">
         <input
           value={find}
@@ -625,6 +715,7 @@ export function CaptionLeftPanel() {
       </Section>
 
       <Section title="Deploy">
+        <DeployShortcut datasetId={datasetId} captionType={captionType} />
         <div style={{ display: "flex", gap: 8 }}>
           <Button
             block
@@ -779,6 +870,60 @@ function Section({
     <div style={{ marginBottom: 22 }}>
       <Label>{title}</Label>
       {children}
+    </div>
+  );
+}
+
+/**
+ * Where this dataset stands with its folder, and how big the write is.
+ *
+ * The estimate is the Balance solver's answer, not a headcount: repeats are
+ * what a deploy materialises, so "22 → 37 imgs" is the number that matters
+ * — and the gap between the two is worth seeing before pressing Deploy.
+ */
+function DeployShortcut({
+  datasetId,
+  captionType,
+}: {
+  datasetId: number | null;
+  captionType: string;
+}) {
+  const status = useDeployStatus(datasetId, captionType);
+  const data = status.data;
+  if (datasetId == null || !data) return null;
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 7,
+        marginBottom: 8,
+        fontSize: 10.5,
+        color: colors.textMuted,
+      }}
+    >
+      <Dot color={deployColor(data.status)} />
+      <span
+        title={data.folder ?? "No deploy folder configured"}
+        style={{
+          flex: 1,
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          fontFamily: font.mono,
+          fontSize: 10,
+          color: colors.textFaint,
+        }}
+      >
+        {data.folder ?? "no folder"}
+      </span>
+      <span
+        title={`${data.excluded} media left out — the Balance solver's repeats are applied`}
+        style={{ fontFamily: font.mono, color: colors.text }}
+      >
+        {data.media} → {data.files} imgs
+      </span>
     </div>
   );
 }

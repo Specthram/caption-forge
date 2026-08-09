@@ -14,15 +14,15 @@ import {
   useRunReview,
   useSaveCaption,
   useSelectRevision,
-  useSetRepeats,
 } from "../../api/hooks";
 import { colors, deployColor, font } from "../../design/tokens";
-import { highlightAll } from "../../lib/captionSnippet";
+import { zoomClip } from "../../lib/clipFrames";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobsStore } from "../../store/jobsStore";
 import { Button, Dot, IconButton, Label } from "../atoms";
-import { QualityBadge, RepeatsStepper, TagChip } from "../molecules";
+import { QualityBadge, TagChip } from "../molecules";
+import { HighlightedTextarea } from "../molecules/HighlightedTextarea";
 import { TagPicker } from "../molecules/TagPicker";
 import { CaptionGroundingCard } from "./GroundingCard";
 import { CaptionScoreCard } from "./CaptionScoreCard";
@@ -50,7 +50,6 @@ export function CaptionDetailPanel() {
   );
   const saveCaption = useSaveCaption();
   const selectRevision = useSelectRevision();
-  const setRepeats = useSetRepeats();
   const addTag = useAddTag();
   const removeTag = useRemoveTag();
   const integrity = useIntegrityReview();
@@ -66,7 +65,6 @@ export function CaptionDetailPanel() {
 
   const [draft, setDraft] = useState("");
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const backdropRef = useRef<HTMLDivElement>(null);
   const loadedRef = useRef<string | null>(null);
 
   const data = detail.data;
@@ -126,11 +124,11 @@ export function CaptionDetailPanel() {
 
   const dirty = draft !== data.caption;
   const isTags = captionType === "tags";
-  // While a live search is on, highlight its matches in the editor so the
-  // term is easy to spot; the runs recompute from the draft, so editing the
-  // match away drops the highlight on its own.
-  const highlightSegments =
-    !isTags && search ? highlightAll(draft, search, searchIgnoreCase) : null;
+  // While a live search is on, the editor highlights its matches so the term
+  // is easy to spot. The marks are painted behind the text the user types in,
+  // so the caption stays editable, and they recompute from the draft — edit
+  // the term away and the highlight goes with it.
+  const highlightTerm = isTags ? "" : search;
 
   const target = {
     key: data.key,
@@ -145,7 +143,16 @@ export function CaptionDetailPanel() {
           <img
             src={data.thumb}
             alt={data.name}
-            onClick={() => openZoom(data.file, data.name, data.is_video)}
+            onClick={() =>
+              // A video alias streams its source: hand the segment over so
+              // the player shows the alias, not the whole take.
+              openZoom(
+                data.file,
+                data.name,
+                data.is_video,
+                zoomClip(data.clip),
+              )
+            }
             style={{
               width: "100%",
               borderRadius: 8,
@@ -304,79 +311,14 @@ export function CaptionDetailPanel() {
                 ))}
               </select>
             )}
-            <div style={{ position: "relative" }}>
-              {highlightSegments && (
-                <div
-                  ref={backdropRef}
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    margin: 0,
-                    padding: 8,
-                    border: "1px solid transparent",
-                    borderRadius: 6,
-                    boxSizing: "border-box",
-                    fontSize: 12,
-                    lineHeight: 1.45,
-                    fontFamily: font.sans,
-                    color: colors.text,
-                    background: colors.input,
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                    overflow: "hidden",
-                    pointerEvents: "none",
-                  }}
-                >
-                  {highlightSegments.map((seg, index) =>
-                    seg.hit ? (
-                      <mark
-                        key={index}
-                        style={{
-                          background: colors.warn,
-                          color: colors.onAccent,
-                          borderRadius: 2,
-                        }}
-                      >
-                        {seg.text}
-                      </mark>
-                    ) : (
-                      <span key={index}>{seg.text}</span>
-                    ),
-                  )}
-                  {/* A trailing newline is not laid out; pad so the last line
-                      of the backdrop keeps pace with the textarea's caret. */}
-                  {"\n"}
-                </div>
-              )}
-              <textarea
-                ref={editorRef}
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onScroll={(event) => {
-                  if (backdropRef.current) {
-                    backdropRef.current.scrollTop =
-                      event.currentTarget.scrollTop;
-                  }
-                }}
-                rows={6}
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  padding: 8,
-                  borderRadius: 6,
-                  border: `1px solid ${colors.borderControl}`,
-                  boxSizing: "border-box",
-                  background: highlightSegments ? "transparent" : colors.input,
-                  color: highlightSegments ? "transparent" : colors.text,
-                  caretColor: colors.text,
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                  resize: "vertical",
-                  fontFamily: font.sans,
-                }}
-              />
-            </div>
+            <HighlightedTextarea
+              textareaRef={editorRef}
+              value={draft}
+              onChange={setDraft}
+              term={highlightTerm}
+              ignoreCase={searchIgnoreCase}
+              rows={6}
+            />
             <div
               style={{
                 display: "flex",
@@ -484,16 +426,22 @@ export function CaptionDetailPanel() {
           <span style={{ fontSize: 11.5, color: colors.textMuted, flex: 1 }}>
             Deploy repeats
           </span>
-          <RepeatsStepper
-            value={data.repeats}
-            onChange={(value) =>
-              setRepeats.mutate({
-                key: data.key,
-                dataset_id: datasetId,
-                repeats: value,
-              })
+          {/* Read-only on purpose: the Balance solver owns this number, and
+              recomputes it from the family targets on every tag edit. */}
+          <span
+            title={
+              data.repeats === 0
+                ? "Excluded by the balancer — the deploy skips this media. Set in Datasets → Balance."
+                : "Computed by the Balance solver from the family targets. Set in Datasets → Balance."
             }
-          />
+            style={{
+              fontFamily: font.mono,
+              fontSize: 12,
+              color: data.repeats === 0 ? colors.danger : colors.text,
+            }}
+          >
+            ×{data.repeats}
+          </span>
         </div>
       </div>
     </Aside>

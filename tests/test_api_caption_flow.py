@@ -65,6 +65,35 @@ def test_caption_grid(client):
     assert card["ext"] == "txt"
 
 
+def test_caption_grid_sorts_videos_by_duration(client, tmp_path):
+    """A duration sort ranks the longest video first, images last."""
+    test_client, scenario = client
+    videos = {}
+    for name, seconds in (("short.mp4", 8.0), ("long.mp4", 120.0)):
+        path = tmp_path / name
+        path.write_bytes(b"not really a video " + name.encode())
+        media_id, _ = store.ingest_file(str(path))
+        store.set_video_timing(media_id, seconds, 25.0)
+        store.add_media_to_dataset(scenario["dataset_id"], media_id)
+        videos[name] = str(media_id)
+
+    body = test_client.get(
+        "/api/captions/grid",
+        params={
+            "dataset_id": scenario["dataset_id"],
+            "caption_type": "txt",
+            "sort": "duration_desc",
+        },
+    ).json()
+
+    keys = [card["key"] for card in body["items"]]
+    assert keys[:2] == [videos["long.mp4"], videos["short.mp4"]]
+    assert keys[-1] == scenario["key"]
+    longest = body["items"][0]
+    assert longest["duration"] == 120.0
+    assert longest["source_fps"] == 25.0
+
+
 def test_caption_grid_search_keeps_only_matches(client):
     """A live search term narrows the grid to captions that contain it."""
     test_client, scenario = client
@@ -165,8 +194,8 @@ def test_dataset_crud_and_media(client):
     dataset_id = created["id"]
     media_id = int(scenario["key"])
 
-    candidates = test_client.get(
-        f"/api/datasets/{dataset_id}/candidates"
+    candidates = test_client.post(
+        f"/api/datasets/{dataset_id}/candidates", json={}
     ).json()
     assert candidates["total"] >= 1
 

@@ -6,7 +6,9 @@
  * quality, by how much visual ground they add, or by name, and flags the
  * ones that duplicate what is already in; the right panel projects the
  * dataset's grade, size, pillars, framing split and coverage map for the
- * current selection, and says what is wrong with it.
+ * current selection, and says what is wrong with it. Clicking a card also
+ * slides the workspace's own media sheet out on the far right, so the tags of
+ * what was just picked are edited without leaving the picking session.
  *
  * Nothing is computed here: every number comes from
  * ``GET /datasets/{id}/candidates`` and ``POST /datasets/{id}/compose/
@@ -18,19 +20,59 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   useAddDatasetMedia,
+  useComposeCandidateIds,
   useComposePreview,
   useDatasetCandidates,
+  useDatasetMediaIds,
   useReleaseComposeModel,
+  useRemoveDatasetMedia,
 } from "../../api/hooks";
+import type { ComposeParams } from "../../api/hooks";
 import type { ComposeCandidate, ComposePreview } from "../../api/types";
 import { colors, font, radii } from "../../design/tokens";
+import { useUiStore } from "../../store/uiStore";
 import { CoverageMap } from "../molecules/CoverageMap";
 import { TagFilter } from "../molecules/TagFilter";
 import type { SelectedTag } from "../molecules/TagFilter";
 import { CompareOverlay } from "./CompareOverlay";
+import { MediaDetailPanel } from "./MediaDetailPanel";
 
 const PAGE = 60;
 const DEBOUNCE_MS = 300;
+
+/**
+ * How many selection thumbnails the right panel strips out.
+ *
+ * "Select all" over a six-figure library would otherwise mount one <img>
+ * — and fire one thumbnail request — per picked media.
+ */
+const STRIP_THUMBS = 60;
+
+/**
+ * Hover zoom: how long the cursor must rest on a card before its full file is
+ * fetched, and the box the blow-up is drawn in.
+ *
+ * The delay is what keeps a sweep across the grid from firing sixty original
+ * requests. The box is a share of the viewport, capped — big enough to judge
+ * grain and framing, and computed before the image loads so the panel is
+ * placed once and never jumps when the dimensions land.
+ */
+const PEEK_DELAY_MS = 180;
+const PEEK_MAX_W = 860;
+const PEEK_MAX_H = 820;
+const PEEK_VW = 0.46;
+const PEEK_VH = 0.86;
+/** Room the caption line takes under the frame. */
+const PEEK_CAPTION_H = 30;
+
+/**
+ * How wide the modal is allowed to grow once the media sheet is out.
+ *
+ * The sheet is a fourth column, not a replacement: the projection panel stays
+ * where it is, so the frame widens instead of squeezing the grid to nothing.
+ */
+const PANEL_MAX_W = 1560;
+const PANEL_MAX_W_DETAIL = 1900;
 
 const DANGER_BG = "#241715";
 const DANGER_BORDER = "#3a2622";
@@ -102,15 +144,25 @@ export function DatasetComposerModal({
   datasetId,
   datasetName,
   onClose,
+  seedInclude,
+  seedMatch,
 }: {
   datasetId: number;
   datasetName: string;
   onClose: () => void;
+  /**
+   * Tags the filter opens on — the Balance tab's "Find images" seeds the
+   * deficient family's own words here. A seed is a starting point, not a
+   * lock: editing the filter afterwards never touches the family.
+   */
+  seedInclude?: SelectedTag[];
+  /** Match mode the seed opens on ("any" for a family's spellings). */
+  seedMatch?: string;
 }) {
   const [page, setPage] = useState(1);
-  const [include, setInclude] = useState<SelectedTag[]>([]);
+  const [include, setInclude] = useState<SelectedTag[]>(seedInclude ?? []);
   const [exclude, setExclude] = useState<SelectedTag[]>([]);
-  const [match, setMatch] = useState("all");
+  const [match, setMatch] = useState(seedMatch ?? "all");
   const [metric, setMetric] = useState("");
   const [minScore, setMinScore] = useState(60);
   const [minSide, setMinSide] = useState(0);
@@ -123,21 +175,61 @@ export function DatasetComposerModal({
   const [search, setSearch] = useState("");
   const [gapsMode, setGapsMode] = useState(false);
   const [similarMode, setSimilarMode] = useState(false);
+  // The selection *is* the dataset: it opens on what the dataset already
+  // links, and unticking one of those is how it gets unlinked on apply.
   const [picked, setPicked] = useState<number[]>([]);
+  const [allPicked, setAllPicked] = useState(false);
+  const started = useRef(false);
   const [hovered, setHovered] = useState<number | null>(null);
   const [compare, setCompare] = useState<ComposeCandidate | null>(null);
+  const [peek, setPeek] = useState<{
+    card: ComposeCandidate;
+    rect: DOMRect;
+  } | null>(null);
+  const [zoomed, setZoomed] = useState<ComposeCandidate | null>(null);
+  // The media sheet of the last card clicked — the picker's own focus, kept
+  // out of the UI store on purpose: the panel the workspace has open behind
+  // the modal must not follow the picking, and this one dies with the modal.
+  const [detailKey, setDetailKey] = useState<string | null>(null);
+
+  // The hover blow-up is a way of working, not a place: it is remembered
+  // across sessions (persisted UI store), unlike the filters of one visit.
+  const hoverZoom = useUiStore((state) => state.composerHoverZoom);
+  const setHoverZoom = useUiStore((state) => state.setComposerHoverZoom);
+  const peekTimer = useRef<number | null>(null);
 
   const add = useAddDatasetMedia();
+  const remove = useRemoveDatasetMedia();
+  const selectAll = useComposeCandidateIds(datasetId);
   const release = useReleaseComposeModel();
   const releaseRef = useRef(release);
   releaseRef.current = release;
 
+  const members = useDatasetMediaIds(datasetId);
+  const baseIds = useMemo(
+    () => new Set(members.data?.ids ?? []),
+    [members.data],
+  );
+  // Nothing is asked of the server before the starting selection is known:
+  // a grid and a projection computed against an empty pick would only be
+  // thrown away one render later.
+  const ready = members.isSuccess;
+
+  useEffect(() => {
+    if (started.current || !members.data) return;
+    started.current = true;
+    setPicked(members.data.ids);
+  }, [members.data]);
+
   const debouncedSearch = useDebounced(search, DEBOUNCE_MS);
   const debouncedPicked = useDebounced(picked, DEBOUNCE_MS);
 
-  // Reset the pager whenever the filtered set changes underneath it.
+  // Reset the pager — and the "everything is picked" flag, which only ever
+  // described the set that was filtered at the time — whenever the filtered
+  // set changes underneath them.
   useEffect(() => {
     setPage(1);
+    setAllPicked(false);
   }, [
     include,
     exclude,
@@ -160,9 +252,8 @@ export function DatasetComposerModal({
   // VRAM back when the composer goes away.
   useEffect(() => () => void releaseRef.current.mutate(), []);
 
-  const candidates = useDatasetCandidates(
-    datasetId,
-    {
+  const params = useMemo<ComposeParams>(
+    () => ({
       offset: (page - 1) * PAGE,
       limit: PAGE,
       favorites_only: favOnly,
@@ -181,15 +272,35 @@ export function DatasetComposerModal({
       sort,
       semantic_q: debouncedSearch,
       selected_ids: debouncedPicked,
-    },
-    true,
+    }),
+    [
+      page,
+      favOnly,
+      include,
+      exclude,
+      match,
+      metric,
+      minScore,
+      minSide,
+      excludeBlur,
+      excludeNoise,
+      mediaType,
+      hideNearDups,
+      gapsMode,
+      similarMode,
+      sort,
+      debouncedSearch,
+      debouncedPicked,
+    ],
   );
+
+  const candidates = useDatasetCandidates(datasetId, params, ready);
 
   const preview = useComposePreview(
     datasetId,
     debouncedPicked,
     metric || "",
-    true,
+    ready,
   );
 
   const data = candidates.data;
@@ -202,49 +313,127 @@ export function DatasetComposerModal({
   );
   const hoveredPoint = hovered != null ? byId.get(hovered)?.xy ?? null : null;
 
-  const toggle = (id: number) =>
+  // The blow-up is a passenger of the hover the map already listens to: it
+  // never swallows the click, so a card stays selectable while it is shown.
+  const schedulePeek = (card: ComposeCandidate, rect: DOMRect | null) => {
+    if (peekTimer.current != null) window.clearTimeout(peekTimer.current);
+    peekTimer.current = null;
+    if (!hoverZoom || !rect) {
+      setPeek(null);
+      return;
+    }
+    peekTimer.current = window.setTimeout(
+      () => setPeek({ card, rect }),
+      PEEK_DELAY_MS,
+    );
+  };
+
+  useEffect(() => {
+    if (!hoverZoom) setPeek(null);
+  }, [hoverZoom]);
+
+  useEffect(
+    () => () => {
+      if (peekTimer.current != null) window.clearTimeout(peekTimer.current);
+    },
+    [],
+  );
+
+  const toggle = (id: number) => {
+    setAllPicked(false);
     setPicked((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  };
 
-  // Every id passing the current filters (all pages), from the same payload
-  // the grid pages through — "Select all" picks the whole filtered set.
-  const filteredIds = useMemo(() => data?.ids ?? [], [data]);
-  const allPicked =
-    filteredIds.length > 0 && filteredIds.every((id) => picked.includes(id));
+  // "Select all" picks every id passing the current filters, all pages. The
+  // page payload does not carry that list — at library scale it dwarfs
+  // everything else — so the button asks for it once, on click.
   const selectAllFiltered = () =>
-    setPicked((prev) => [...new Set([...prev, ...filteredIds])]);
+    selectAll.mutate(params, {
+      onSuccess: (page) => {
+        setPicked((prev) => [...new Set([...prev, ...page.ids])]);
+        setAllPicked(true);
+      },
+    });
+
+  // What the picker saves is the *difference* between the selection and the
+  // dataset it opened on: the ticks that were not there are linked, the ones
+  // that were taken back are unlinked (the files themselves are kept).
+  const pickedSet = useMemo(() => new Set(picked), [picked]);
+  const toAdd = useMemo(
+    () => picked.filter((id) => !baseIds.has(id)),
+    [picked, baseIds],
+  );
+  const toRemove = useMemo(
+    () => [...baseIds].filter((id) => !pickedSet.has(id)),
+    [baseIds, pickedSet],
+  );
+  const pending = add.isPending || remove.isPending;
 
   const confirm = () => {
-    if (picked.length === 0) return;
-    add.mutate({ id: datasetId, media_ids: picked }, { onSuccess: onClose });
+    if (!toAdd.length && !toRemove.length) return;
+    // One write at a time: each invalidates the composer's cached corpus
+    // server-side, and the second must run against the first one's result.
+    const unlink = () =>
+      toRemove.length
+        ? remove.mutate(
+            { id: datasetId, media_ids: toRemove },
+            { onSuccess: onClose },
+          )
+        : onClose();
+    if (toAdd.length) {
+      add.mutate(
+        { id: datasetId, media_ids: toAdd },
+        { onSuccess: unlink },
+      );
+      return;
+    }
+    unlink();
   };
 
   // Escape dismisses the topmost overlay: the comparator owns the key while
-  // it is up, and only then does it reach the composer.
+  // it is up, the zoom takes it next, and only then does it reach the
+  // composer.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !compare) onClose();
+      if (event.key !== "Escape" || compare) return;
+      if (zoomed) {
+        setZoomed(null);
+        return;
+      }
+      // The media sheet is a text-editing surface: it takes the key before
+      // the composer does, so Escape never drops a picking session mid-tag.
+      if (detailKey) {
+        setDetailKey(null);
+        return;
+      }
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, compare]);
+  }, [onClose, compare, zoomed, detailKey]);
 
   const total = data?.total ?? 0;
+  // The grid pages through the dataset's own media too (ticked and locked),
+  // but they are not candidates: the counter and "Select all" ignore them.
+  const addable = Math.max(0, total - (data?.members ?? 0));
   const pageCount = Math.max(1, Math.ceil(total / PAGE));
   const semanticOff = data ? !data.semantic_available : false;
 
   return (
     <div onClick={onClose} style={backdrop}>
-      <div onClick={(event) => event.stopPropagation()} style={panel}>
+      <div
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          ...panel,
+          maxWidth: detailKey ? PANEL_MAX_W_DETAIL : PANEL_MAX_W,
+        }}
+      >
         <div style={header}>
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>
               Compose the dataset — {datasetName}
-            </div>
-            <div style={headerSub}>
-              {(data?.libraries ?? []).join(" + ") || "no library"} · quality
-              &amp; embeddings indexed · linked, never copied
             </div>
           </div>
           <div style={{ flex: 1 }} />
@@ -369,6 +558,18 @@ export function DatasetComposerModal({
                 label="Hide near-duplicates of the selection"
               />
             </Section>
+
+            <Section label="Preview" divided>
+              <Check
+                checked={hoverZoom}
+                onChange={setHoverZoom}
+                label="🔍 Zoom on hover"
+              />
+              <div style={legendMono}>
+                Blows a card up while the cursor rests on it — clicking still
+                selects it. The 🔍 chip zooms full screen.
+              </div>
+            </Section>
           </div>
 
           <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -395,27 +596,23 @@ export function DatasetComposerModal({
               <div style={{ flex: 1 }} />
               <button
                 onClick={selectAllFiltered}
-                disabled={filteredIds.length === 0 || allPicked}
+                disabled={addable === 0 || allPicked || selectAll.isPending}
                 title="Select every candidate passing the current filters (all pages)"
                 style={{
                   ...pagerButton,
                   fontSize: 11,
                   color:
-                    filteredIds.length === 0 || allPicked
+                    addable === 0 || allPicked
                       ? colors.textFaint
                       : colors.textSecondary,
-                  cursor:
-                    filteredIds.length === 0 || allPicked
-                      ? "default"
-                      : "pointer",
+                  cursor: addable === 0 || allPicked ? "default" : "pointer",
                 }}
               >
-                {allPicked
-                  ? "✓ All selected"
-                  : `☑ Select all (${filteredIds.length})`}
+                {allPicked ? "✓ All selected" : `☑ Select all (${addable})`}
               </button>
               <span style={counter}>
-                {total} / {data?.pool ?? 0} candidates
+                {addable} / {data?.pool ?? 0} candidates
+                {data?.members ? ` · ${data.members} in the dataset` : ""}
               </span>
             </div>
 
@@ -463,14 +660,25 @@ export function DatasetComposerModal({
                     selected={picked.includes(Number(card.key))}
                     showGain={sort === "gain"}
                     gapsMode={gapsMode}
-                    onToggle={() => toggle(Number(card.key))}
+                    onToggle={() => {
+                      toggle(Number(card.key));
+                      setDetailKey(card.key);
+                    }}
                     onCompare={() => setCompare(card)}
-                    onEnter={() => setHovered(Number(card.key))}
-                    onLeave={() =>
+                    onZoom={() => {
+                      schedulePeek(card, null);
+                      setZoomed(card);
+                    }}
+                    onEnter={(rect) => {
+                      setHovered(Number(card.key));
+                      schedulePeek(card, rect);
+                    }}
+                    onLeave={() => {
+                      schedulePeek(card, null);
                       setHovered((current) =>
                         current === Number(card.key) ? null : current,
-                      )
-                    }
+                      );
+                    }}
                   />
                 ))}
               </div>
@@ -510,10 +718,21 @@ export function DatasetComposerModal({
             candidates={data?.pool_points ?? []}
             hovered={hoveredPoint}
             gapsMode={gapsMode}
-            onClear={() => setPicked([])}
-            onRemove={(id) =>
-              setPicked((prev) => prev.filter((x) => x !== id))
-            }
+            onClear={() => {
+              setPicked([]);
+              setAllPicked(false);
+            }}
+            onRemove={(id) => {
+              setAllPicked(false);
+              setPicked((prev) => prev.filter((x) => x !== id));
+            }}
+          />
+
+          {/* The card just clicked, as the workspace's own media sheet: tags
+              are edited in place, without leaving the picking session. */}
+          <MediaDetailPanel
+            focusKey={detailKey}
+            onClose={() => setDetailKey(null)}
           />
         </div>
 
@@ -527,20 +746,33 @@ export function DatasetComposerModal({
           </button>
           <button
             onClick={confirm}
-            disabled={picked.length === 0 || add.isPending}
+            disabled={(!toAdd.length && !toRemove.length) || pending}
             style={{
               ...confirmButton,
-              background: picked.length ? colors.accent : colors.borderControl,
-              color: picked.length ? colors.onAccent : colors.textFaint,
-              cursor: picked.length ? "pointer" : "default",
+              background:
+                toAdd.length || toRemove.length
+                  ? colors.accent
+                  : colors.borderControl,
+              color:
+                toAdd.length || toRemove.length
+                  ? colors.onAccent
+                  : colors.textFaint,
+              cursor:
+                toAdd.length || toRemove.length ? "pointer" : "default",
             }}
           >
-            {picked.length
-              ? `Add ${picked.length} to the dataset`
-              : "Add to the dataset"}
+            {applyLabel(toAdd.length, toRemove.length)}
           </button>
         </div>
       </div>
+
+      {peek && hoverZoom && !zoomed && !compare && (
+        <HoverPeek card={peek.card} rect={peek.rect} />
+      )}
+
+      {zoomed && (
+        <CandidateZoom card={zoomed} onClose={() => setZoomed(null)} />
+      )}
 
       {compare && compare.near_dup && (
         <CompareOverlay
@@ -593,6 +825,14 @@ export function DatasetComposerModal({
   );
 }
 
+/** Label of the apply button — it both links and unlinks. */
+function applyLabel(added: number, removed: number): string {
+  if (added && removed) return `Apply · +${added} / −${removed}`;
+  if (added) return `Add ${added} to the dataset`;
+  if (removed) return `Remove ${removed} from the dataset`;
+  return "Nothing to apply";
+}
+
 function subtitleOf(card: ComposeCandidate): string {
   const dup = card.near_dup;
   if (!dup) return "";
@@ -612,6 +852,7 @@ function CandidateCard({
   gapsMode,
   onToggle,
   onCompare,
+  onZoom,
   onEnter,
   onLeave,
 }: {
@@ -621,14 +862,17 @@ function CandidateCard({
   gapsMode: boolean;
   onToggle: () => void;
   onCompare: () => void;
-  onEnter: () => void;
+  onZoom: () => void;
+  onEnter: (rect: DOMRect) => void;
   onLeave: () => void;
 }) {
   const warn = card.near_dup;
   return (
     <div
       onClick={onToggle}
-      onMouseEnter={onEnter}
+      onMouseEnter={(event) =>
+        onEnter(event.currentTarget.getBoundingClientRect())
+      }
       onMouseLeave={onLeave}
       style={{
         position: "relative",
@@ -659,9 +903,23 @@ function CandidateCard({
         >
           {selected ? "✓" : ""}
         </div>
-        <span style={{ ...scoreBadge, color: bandColor(card.score) }}>
-          {card.score == null ? "—" : card.score.toFixed(0)}
-        </span>
+        {/* Magnifier and score share the top-right row: the chip must stay
+            reachable without covering the quality it is judged on. */}
+        <div style={topRightRow}>
+          <span
+            onClick={(event) => {
+              event.stopPropagation();
+              onZoom();
+            }}
+            title="Zoom full screen"
+            style={zoomChip}
+          >
+            🔍
+          </span>
+          <span style={{ ...scoreBadge, color: bandColor(card.score) }}>
+            {card.score == null ? "—" : card.score.toFixed(0)}
+          </span>
+        </div>
         {card.is_video ? (
           <span style={videoBadge}>▶</span>
         ) : (
@@ -705,6 +963,93 @@ function CandidateCard({
           <span style={{ flex: "none", color: colors.accentHover }}>⇆</span>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The hover blow-up: the candidate's original file, drawn beside its card.
+ *
+ * It is inert — ``pointer-events: none`` — precisely so it changes nothing
+ * about the grid underneath: the cursor stays on the card, the click still
+ * toggles the selection, and the panel never has to be dismissed.
+ */
+function HoverPeek({ card, rect }: { card: ComposeCandidate; rect: DOMRect }) {
+  const id = Number(card.key);
+  const width = Math.min(PEEK_MAX_W, Math.round(window.innerWidth * PEEK_VW));
+  const height = Math.min(PEEK_MAX_H, Math.round(window.innerHeight * PEEK_VH));
+  const room = window.innerWidth - rect.right - 12;
+  const left =
+    room >= width + 12
+      ? rect.right + 12
+      : Math.max(12, rect.left - width - 12);
+  const top = Math.max(
+    12,
+    Math.min(
+      window.innerHeight - height - 12,
+      rect.top + rect.height / 2 - height / 2,
+    ),
+  );
+  return (
+    <div style={{ ...peekPanel, width, left, top }}>
+      <div style={{ ...peekFrame, height: height - PEEK_CAPTION_H }}>
+        {card.is_video ? (
+          <video
+            src={fileUrl(id)}
+            muted
+            autoPlay
+            loop
+            playsInline
+            style={peekMedia}
+          />
+        ) : (
+          <img src={fileUrl(id)} alt="" style={peekMedia} />
+        )}
+      </div>
+      <div style={peekCaption}>
+        <span style={metaName}>{card.name}</span>
+        <span style={metaRes}>{infoOf(card)}</span>
+      </div>
+    </div>
+  );
+}
+
+/** Click-to-zoom: the candidate full screen, above the composer. */
+function CandidateZoom({
+  card,
+  onClose,
+}: {
+  card: ComposeCandidate;
+  onClose: () => void;
+}) {
+  const id = Number(card.key);
+  return (
+    <div
+      onClick={(event) => {
+        event.stopPropagation();
+        onClose();
+      }}
+      style={zoomBackdrop}
+    >
+      {card.is_video ? (
+        <video
+          src={fileUrl(id)}
+          controls
+          autoPlay
+          loop
+          playsInline
+          onClick={(event) => event.stopPropagation()}
+          style={zoomMedia}
+        />
+      ) : (
+        <img src={fileUrl(id)} alt={card.name} style={zoomMedia} />
+      )}
+      <div style={zoomCaption}>
+        <span>{card.name}</span>
+        <span style={{ color: colors.textFaint }}>
+          {infoOf(card)} · click or Esc to close
+        </span>
+      </div>
     </div>
   );
 }
@@ -910,7 +1255,7 @@ function CompositionPanel({
           </span>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-          {picked.map((id) => (
+          {picked.slice(0, STRIP_THUMBS).map((id) => (
             <img
               key={id}
               src={thumbUrl(id)}
@@ -920,6 +1265,11 @@ function CompositionPanel({
             />
           ))}
         </div>
+        {picked.length > STRIP_THUMBS && (
+          <div style={legendMono}>
+            + {picked.length - STRIP_THUMBS} more selected
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1098,7 +1448,7 @@ const backdrop = {
 
 const panel = {
   width: "100%",
-  maxWidth: 1560,
+  maxWidth: PANEL_MAX_W,
   height: "100%",
   background: colors.panel,
   border: `1px solid ${colors.borderHover}`,
@@ -1116,12 +1466,6 @@ const header = {
   gap: 12,
   padding: "12px 16px",
   borderBottom: `1px solid ${colors.border}`,
-} as const;
-
-const headerSub = {
-  fontSize: 10.5,
-  color: colors.textFaint,
-  fontFamily: font.mono,
 } as const;
 
 const closeX = {
@@ -1268,10 +1612,25 @@ const checkbox = {
   fontWeight: 700,
 } as const;
 
-const scoreBadge = {
+const topRightRow = {
   position: "absolute",
   top: 6,
   right: 6,
+  display: "flex",
+  alignItems: "center",
+  gap: 4,
+} as const;
+
+const zoomChip = {
+  cursor: "zoom-in",
+  fontSize: 10,
+  lineHeight: 1.4,
+  padding: "1px 4px",
+  borderRadius: 4,
+  background: "rgba(15,16,19,0.78)",
+} as const;
+
+const scoreBadge = {
   fontFamily: font.mono,
   fontSize: 9.5,
   fontWeight: 600,
@@ -1312,6 +1671,75 @@ const gapBadge = {
   background: "rgba(21,32,44,0.85)",
   border: "1px solid #2f4860",
   color: colors.info,
+} as const;
+
+const peekPanel = {
+  position: "fixed",
+  zIndex: 68,
+  pointerEvents: "none",
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+  padding: 6,
+  border: `1px solid ${colors.borderHover}`,
+  borderRadius: radii.card,
+  background: colors.panel,
+  boxShadow: "0 18px 60px rgba(0,0,0,0.7)",
+} as const;
+
+const peekFrame = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  background: colors.app,
+  borderRadius: radii.control,
+  overflow: "hidden",
+} as const;
+
+const peekMedia = {
+  maxWidth: "100%",
+  maxHeight: "100%",
+  objectFit: "contain",
+} as const;
+
+const peekCaption = {
+  display: "flex",
+  alignItems: "center",
+  gap: 8,
+  padding: "0 2px",
+} as const;
+
+const zoomBackdrop = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 72,
+  background: "rgba(8,9,11,0.92)",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  cursor: "zoom-out",
+} as const;
+
+const zoomMedia = {
+  maxWidth: "92vw",
+  maxHeight: "88vh",
+  objectFit: "contain",
+} as const;
+
+const zoomCaption = {
+  position: "fixed",
+  bottom: 20,
+  left: "50%",
+  transform: "translateX(-50%)",
+  display: "flex",
+  gap: 12,
+  alignItems: "center",
+  fontFamily: font.mono,
+  fontSize: 11,
+  color: colors.textSecondary,
+  background: "rgba(0,0,0,0.55)",
+  padding: "6px 12px",
+  borderRadius: 20,
 } as const;
 
 const metaRow = {

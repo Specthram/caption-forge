@@ -21,6 +21,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
   ClipInfo,
+  ClipRange,
   CropRatio,
   CropRect,
   ViewId,
@@ -28,11 +29,25 @@ import type {
 } from "../api/types";
 import type { SelectedTag } from "../components/molecules/TagFilter";
 
+/**
+ * The segment a zoomed *video alias* actually is: its in/out points and its
+ * rectangle. The file behind `src` is the whole source video, so without
+ * this the lightbox would play footage the alias does not contain.
+ */
+export interface ZoomClip {
+  range: ClipRange;
+  rect: CropRect | null;
+  /** The alias's own pixel size — the rectangle cut out of the source. */
+  width: number | null;
+  height: number | null;
+}
+
 interface ZoomState {
   open: boolean;
   src: string | null;
   name: string;
   isVideo: boolean;
+  clip: ZoomClip | null;
   scale: number;
   tx: number;
   ty: number;
@@ -127,11 +142,17 @@ interface WatermarkState {
 
 /** The Datasets workspace's own browsing state. */
 interface DatasetsViewState {
-  tab: "media" | "quality" | "caption";
+  tab: "media" | "quality" | "caption" | "balance";
   page: number;
   focusKey: string | null;
   /** "all" | "img" | "vid" — the grid's media-type filter. */
   mediaType: string;
+  /**
+   * The grid's ordering key, ranked server-side (the grid pages in the
+   * database): `default` is file-name order, each alias right after the media
+   * it frames. Independent of the Caption grid's own sort.
+   */
+  sort: string;
 }
 
 /** The Media workspace's filters, sort and page. */
@@ -173,6 +194,17 @@ interface ReviewWizardState {
   index: number;
 }
 
+/**
+ * The Balance tab's browsing state: which family of the sunburst is selected
+ * (a node id, or "none" for what no family matched) and which page of that
+ * family's media the grid is on. The "show hidden media" switch is
+ * deliberately NOT here: it is a momentary check, not a place.
+ */
+interface BalanceViewState {
+  sel: string | null;
+  page: number;
+}
+
 /** The full-screen caption editor overlay. */
 interface CaptionEditorState {
   open: boolean;
@@ -189,12 +221,20 @@ interface UiState {
   captionSearch: string;
   /** Whether that live search is case-insensitive (mirrors the S&R toggle). */
   captionSearchIgnoreCase: boolean;
+  /** The Caption gallery's ordering key — see `DatasetsViewState.sort`. */
+  captionSort: string;
   page: number;
   focusKey: string | null;
   /** Caption workspace sub-tab: the gallery or the rule-based Review queue. */
   captionTab: "caption" | "review";
   /** Detail panel width in px (drag handle on its left edge, 280–560). */
   panelWidth: number;
+  /**
+   * Composer: blow a candidate up while the cursor rests on it. A way of
+   * working rather than a place, so it is persisted like the filters and
+   * survives the modal being closed.
+   */
+  composerHoverZoom: boolean;
   reviewWizard: ReviewWizardState;
   captionEditor: CaptionEditorState;
   /** A single-media review job id awaiting completion (auto-opens wizard). */
@@ -203,6 +243,10 @@ interface UiState {
    *  inspector navigates to "Open in Media". */
   mediaFocusKey: string | null;
 
+  /** The Datasets workspace's Balance tab. */
+  tagBalanceView: BalanceViewState;
+  /** The Deploy workspace's selected dataset. */
+  deployView: { datasetId: number | null };
   datasetsView: DatasetsViewState;
   mediaView: MediaViewState;
   watermarkView: WatermarkViewState;
@@ -222,7 +266,10 @@ interface UiState {
   setDataset: (id: number | null) => void;
   setCaptionType: (type: string) => void;
   setCaptionTab: (tab: "caption" | "review") => void;
+  setTagBalanceView: (partial: Partial<BalanceViewState>) => void;
+  setDeployView: (partial: { datasetId: number | null }) => void;
   setPanelWidth: (width: number) => void;
+  setComposerHoverZoom: (on: boolean) => void;
   openReviewWizard: (index?: number) => void;
   closeReviewWizard: () => void;
   setReviewWizard: (partial: Partial<ReviewWizardState>) => void;
@@ -231,6 +278,7 @@ interface UiState {
   setPendingReviewJob: (jobId: string | null) => void;
   setReviewFilter: (filter: string) => void;
   setQualityMetric: (metric: string) => void;
+  setCaptionSort: (sort: string) => void;
   setCaptionSearch: (partial: {
     search?: string;
     ignoreCase?: boolean;
@@ -266,7 +314,12 @@ interface UiState {
     edit?: { id: number; clip: ClipInfo },
   ) => void;
   closeVideoAlias: () => void;
-  openZoom: (src: string, name: string, isVideo?: boolean) => void;
+  openZoom: (
+    src: string,
+    name: string,
+    isVideo?: boolean,
+    clip?: ZoomClip | null,
+  ) => void;
   closeZoom: () => void;
   setZoom: (partial: Partial<ZoomState>) => void;
   openCompare: (
@@ -290,6 +343,7 @@ const CLOSED_ZOOM: ZoomState = {
   src: null,
   name: "",
   isVideo: false,
+  clip: null,
   scale: 1,
   tx: 0,
   ty: 0,
@@ -341,6 +395,7 @@ const DEFAULT_DATASETS_VIEW: DatasetsViewState = {
   page: 1,
   focusKey: null,
   mediaType: "all",
+  sort: "default",
 };
 
 const DEFAULT_MEDIA_VIEW: MediaViewState = {
@@ -361,6 +416,18 @@ const DEFAULT_WATERMARK_VIEW: WatermarkViewState = {
   sort: "date_desc",
 };
 
+/** Apply a Balance-view patch: a changed slice rewinds to the first page. */
+function mergeBalanceView(
+  current: BalanceViewState,
+  partial: Partial<BalanceViewState>,
+): BalanceViewState {
+  return {
+    ...current,
+    ...partial,
+    page: partial.page ?? (partial.sel !== undefined ? 1 : current.page),
+  };
+}
+
 export const useUiStore = create<UiState>()(
   persist(
     (set) => ({
@@ -371,15 +438,19 @@ export const useUiStore = create<UiState>()(
       qualityMetric: "average",
       captionSearch: "",
       captionSearchIgnoreCase: true,
+      captionSort: "default",
       page: 1,
       focusKey: null,
       mediaFocusKey: null,
       captionTab: "caption",
       panelWidth: 320,
+      composerHoverZoom: false,
       reviewWizard: { open: false, index: 0 },
       captionEditor: { open: false, key: null },
       pendingReviewJob: null,
 
+      tagBalanceView: { sel: null, page: 1 },
+      deployView: { datasetId: null },
       datasetsView: DEFAULT_DATASETS_VIEW,
       mediaView: DEFAULT_MEDIA_VIEW,
       watermarkView: DEFAULT_WATERMARK_VIEW,
@@ -408,6 +479,7 @@ export const useUiStore = create<UiState>()(
       setCaptionTab: (captionTab) => set({ captionTab }),
       setPanelWidth: (panelWidth) =>
         set({ panelWidth: Math.max(280, Math.min(560, panelWidth)) }),
+      setComposerHoverZoom: (composerHoverZoom) => set({ composerHoverZoom }),
       openReviewWizard: (index = 0) =>
         set({ reviewWizard: { open: true, index } }),
       closeReviewWizard: () =>
@@ -424,6 +496,8 @@ export const useUiStore = create<UiState>()(
       setPendingReviewJob: (pendingReviewJob) => set({ pendingReviewJob }),
       setReviewFilter: (reviewFilter) => set({ reviewFilter, page: 1 }),
       setQualityMetric: (qualityMetric) => set({ qualityMetric }),
+      // A re-ordered grid makes the current page meaningless: back to page 1.
+      setCaptionSort: (captionSort) => set({ captionSort, page: 1 }),
       // A changed search narrows the grid, so reset to its first page.
       setCaptionSearch: (partial) =>
         set((state) => ({
@@ -435,6 +509,15 @@ export const useUiStore = create<UiState>()(
       setPage: (page) => set({ page }),
       setFocus: (focusKey) => set({ focusKey }),
       setMediaFocus: (mediaFocusKey) => set({ mediaFocusKey }),
+
+      // A changed slice makes the current page meaningless: back to page 1.
+      setTagBalanceView: (partial) =>
+        set((state) => ({
+          tagBalanceView: mergeBalanceView(state.tagBalanceView, partial),
+        })),
+
+      setDeployView: (partial) =>
+        set((state) => ({ deployView: { ...state.deployView, ...partial } })),
 
       setDatasetsView: (partial) =>
         set((state) => ({
@@ -495,8 +578,8 @@ export const useUiStore = create<UiState>()(
           },
         }),
       closeVideoAlias: () => set({ videoAlias: CLOSED_VIDEO_ALIAS }),
-      openZoom: (src, name, isVideo = false) =>
-        set({ zoom: { ...CLOSED_ZOOM, open: true, src, name, isVideo } }),
+      openZoom: (src, name, isVideo = false, clip = null) =>
+        set({ zoom: { ...CLOSED_ZOOM, open: true, src, name, isVideo, clip } }),
       closeZoom: () => set({ zoom: CLOSED_ZOOM }),
       setZoom: (partial) =>
         set((state) => ({ zoom: { ...state.zoom, ...partial } })),
@@ -535,16 +618,22 @@ export const useUiStore = create<UiState>()(
     }),
     {
       name: "cf-ui",
-      version: 2,
-      // A persisted view slice replaces its default wholesale, so a v1 store
-      // (written before the grids' media-type filter existed) would restore
-      // an undefined `mediaType`. Fill the new keys in without dropping the
-      // filters the user already had.
+      version: 4,
+      // A persisted view slice replaces its default wholesale, so an older
+      // store (written before the grids' media-type filter, or before their
+      // sort key) would restore an undefined `mediaType`/`sort`. Fill the new
+      // keys in without dropping the filters the user already had. Version 4
+      // dropped the Caption workspace's own Balance tab (Balance now lives in
+      // Datasets only), so a store parked on it comes back on the gallery.
       migrate: (persisted, version) => {
-        if (version >= 2) return persisted as UiState;
         const state = persisted as Partial<UiState>;
+        const captionTab =
+          state.captionTab === "review" ? "review" : "caption";
+        if (version >= 3) return { ...state, captionTab } as UiState;
         return {
           ...state,
+          captionTab,
+          captionSort: state.captionSort ?? "default",
           datasetsView: { ...DEFAULT_DATASETS_VIEW, ...state.datasetsView },
           mediaView: { ...DEFAULT_MEDIA_VIEW, ...state.mediaView },
         } as UiState;
@@ -557,11 +646,15 @@ export const useUiStore = create<UiState>()(
         captionType: state.captionType,
         reviewFilter: state.reviewFilter,
         qualityMetric: state.qualityMetric,
+        captionSort: state.captionSort,
         page: state.page,
         focusKey: state.focusKey,
         mediaFocusKey: state.mediaFocusKey,
         captionTab: state.captionTab,
         panelWidth: state.panelWidth,
+        composerHoverZoom: state.composerHoverZoom,
+        tagBalanceView: state.tagBalanceView,
+        deployView: state.deployView,
         datasetsView: state.datasetsView,
         mediaView: state.mediaView,
         watermarkView: state.watermarkView,

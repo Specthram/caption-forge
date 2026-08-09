@@ -2,7 +2,8 @@
 
 Backs the Caption tab's **Review** sub-tab. Three tables (see :mod:`src.db`):
 
-* ``review_rule`` — the plain-language checks, scoped per dataset. ``kind``
+* ``review_rule`` — the plain-language checks, scoped per prompt preset
+  (``model_type`` + ``preset_title``, its key in :mod:`src.config`). ``kind``
   is ``'det'`` (deterministic), ``'text'`` (text-only LLM) or ``'vlm'``
   (vision judge); ``builtin`` marks a shipped preset.
 * ``review_run`` — one pass of the judge over a dataset (or a single media).
@@ -55,12 +56,26 @@ def _decode_rule(row):
     return data
 
 
-def list_rules(dataset_id: int) -> list:
-    """Return every review rule of a dataset, oldest first (builtins lead)."""
+def list_rules(model_type: str, preset_title: str) -> list:
+    """Return a prompt preset's rules, oldest first (builtins lead)."""
     rows = _query_all(
-        "SELECT * FROM review_rule WHERE dataset_id = ? "
+        "SELECT * FROM review_rule "
+        "WHERE model_type = ? AND preset_title = ? "
         "ORDER BY builtin DESC, id ASC",
-        (dataset_id,),
+        (model_type, preset_title),
+    )
+    return [_decode_rule(row) for row in rows]
+
+
+def legacy_rules() -> list:
+    """Return the pool a pre-preset database's rules were merged into.
+
+    Rows with no ``preset_title`` (see the ``review_rule`` schema comment):
+    never listed for a preset, only copied onto one that has no rules yet.
+    """
+    rows = _query_all(
+        "SELECT * FROM review_rule WHERE preset_title = '' "
+        "ORDER BY builtin DESC, id ASC"
     )
     return [_decode_rule(row) for row in rows]
 
@@ -73,20 +88,22 @@ def get_rule(rule_id: int):
 
 
 def create_rule(
-    dataset_id: int,
+    model_type: str,
+    preset_title: str,
     text: str,
     kind: str,
     needs_image: bool = False,
     enabled: bool = True,
     builtin: bool = False,
 ) -> int:
-    """Insert a review rule and return its id."""
+    """Insert a review rule on a prompt preset and return its id."""
     return _write(
         "INSERT INTO review_rule "
-        "(dataset_id, text, kind, needs_image, enabled, builtin) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "(model_type, preset_title, text, kind, needs_image, enabled, "
+        "builtin) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
-            dataset_id,
+            model_type,
+            preset_title,
             text,
             kind,
             int(needs_image),
@@ -114,17 +131,22 @@ def delete_rule(rule_id: int) -> None:
     _write("DELETE FROM review_rule WHERE id = ?", (rule_id,))
 
 
-def enabled_rules(dataset_id: int) -> list:
+def enabled_rules(model_type: str, preset_title: str) -> list:
     """Return the enabled rules a run should apply, oldest first."""
-    return [rule for rule in list_rules(dataset_id) if rule["enabled"]]
+    return [
+        rule
+        for rule in list_rules(model_type, preset_title)
+        if rule["enabled"]
+    ]
 
 
-def has_rules(dataset_id: int) -> bool:
-    """Return whether a dataset already carries any rule (builtin or not)."""
+def has_rules(model_type: str, preset_title: str) -> bool:
+    """Return whether a preset already carries any rule (builtin or not)."""
     return (
         _query_one(
-            "SELECT 1 FROM review_rule WHERE dataset_id = ? LIMIT 1",
-            (dataset_id,),
+            "SELECT 1 FROM review_rule "
+            "WHERE model_type = ? AND preset_title = ? LIMIT 1",
+            (model_type, preset_title),
         )
         is not None
     )

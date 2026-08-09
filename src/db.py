@@ -115,7 +115,16 @@ CREATE TABLE IF NOT EXISTS media (
     -- by the editor when a new clip is framed: the profile key ('wan', 'ltx',
     -- 'custom') and the target fps it resolves to.
     fps_mode TEXT,
-    target_fps REAL
+    target_fps REAL,
+    -- Source video timing, filled by the same cheap probe of the Index chain
+    -- that fills width/height: the container's duration in seconds and its
+    -- native frame rate. They back the "duration" badge on every video
+    -- thumbnail and the duration sorts of the three grids, which page in the
+    -- database and so cannot rank on a value probed per card. NULL means
+    -- "unknown" -- an image, an unreadable container, or a video indexed
+    -- before these columns existed -- and always sorts last.
+    duration_sec REAL,
+    source_fps REAL
 );
 
 -- Per-media, per-metric quality scores. A media carries one row per quality
@@ -221,9 +230,23 @@ CREATE TABLE IF NOT EXISTS dataset (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     description TEXT,
+    -- Deploy target: a path relative to the deploy root whose last segment
+    -- names the dataset's folder(s). NULL/empty = the dataset name. See
+    -- src.deploy.resolve_target.
     deploy_name TEXT,
+    -- Whether the dataset is on the Deploy list at all (opt-in): only these
+    -- get a tile, and undeploying takes a dataset back off the list.
+    deploy_enabled INTEGER NOT NULL DEFAULT 0,
+    -- How the Balance solver's repeats hit the disk: 'folders' (kohya
+    -- <n>_<leaf>/ siblings) or 'copies' (the file duplicated in place).
+    deploy_layout TEXT NOT NULL DEFAULT 'folders'
+        CHECK (deploy_layout IN ('folders', 'copies')),
     deploy_resolution INTEGER NOT NULL DEFAULT 1280,
     deploy_split_audio INTEGER NOT NULL DEFAULT 0,
+    deploy_caption_type TEXT NOT NULL DEFAULT '',
+    deploy_prune INTEGER NOT NULL DEFAULT 1,
+    balance_tolerance REAL NOT NULL DEFAULT 1.0,
+    balance_max_repeats INTEGER NOT NULL DEFAULT 20,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -397,15 +420,20 @@ CREATE TABLE IF NOT EXISTS dataset_triggerword (
 
 -- Rule-based caption review (see src.caption_judge). A judge model, chosen
 -- independently from the captioner, checks each caption against rules written
--- in plain language and scoped per dataset. ``kind`` selects the engine:
--- 'det' is deterministic (regex / substring, no model), 'text' a text-only
--- LLM pass, 'vlm' a vision judge. ``needs_image`` gates whether the image is
--- loaded for the rule. ``builtin`` marks a shipped preset. Rules are never
--- applied silently: they only ever produce ``review_finding`` rows.
+-- in plain language and scoped per *prompt preset*: rules describe what the
+-- prompt asks for, so they follow it across every dataset it captions
+-- (``model_type`` + ``preset_title`` are the preset's key in src.config).
+-- A row with an empty ``preset_title`` is the legacy pool a pre-preset
+-- database migrated to, copied onto a preset on first read, never listed.
+-- ``kind`` selects the engine: 'det' is deterministic (regex / substring, no
+-- model), 'text' a text-only LLM pass, 'vlm' a vision judge. ``needs_image``
+-- gates whether the image is loaded for the rule. ``builtin`` marks a shipped
+-- preset. Rules are never applied silently: they only ever produce
+-- ``review_finding`` rows.
 CREATE TABLE IF NOT EXISTS review_rule (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    dataset_id INTEGER NOT NULL
-        REFERENCES dataset (id) ON DELETE CASCADE,
+    model_type TEXT NOT NULL DEFAULT '',
+    preset_title TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('det', 'text', 'vlm')),
     needs_image INTEGER NOT NULL DEFAULT 0,
@@ -496,6 +524,46 @@ CREATE TABLE IF NOT EXISTS autobuild_recipe (
     live INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- The word groups of the Caption → Balance tab: the framing/lighting/etc.
+-- vocabulary the user doses a dataset against, as one JSON blob per dataset
+-- (``[{id, label, words: [...]}]``). A blob, not a relational pair of
+-- tables, because the set is always read and written whole.
+CREATE TABLE IF NOT EXISTS dataset_balance_group (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dataset_id INTEGER NOT NULL UNIQUE
+        REFERENCES dataset (id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- The same thing for the Datasets → Balance tab, which doses the dataset by
+-- its *tags* instead of its caption text. A second table, not a scope column
+-- on the one above: the two vocabularies are edited independently (a caption
+-- group holds spellings, a tag group holds tag names) and a dataset commonly
+-- has one and not the other.
+CREATE TABLE IF NOT EXISTS dataset_tag_balance_group (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dataset_id INTEGER NOT NULL UNIQUE
+        REFERENCES dataset (id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Deploy history (see src.deploy). One row per run, so the Deploy panel can
+-- say what the last writes did; only the newest handful is ever read.
+CREATE TABLE IF NOT EXISTS deploy_run (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dataset_id INTEGER NOT NULL
+        REFERENCES dataset (id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'done'
+        CHECK (status IN ('done', 'warn')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_deploy_run_dataset
+    ON deploy_run (dataset_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS dataset_issue_resolution (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -666,19 +734,22 @@ def connect_readonly(db_path=None) -> sqlite3.Connection:
 
 def _ensure_column(
     conn: sqlite3.Connection, table: str, column: str, definition: str
-) -> None:
+) -> bool:
     """Add a column to an existing table when it is missing (idempotent).
 
     ``CREATE TABLE IF NOT EXISTS`` never alters an existing table, so a new
     column on a shipped table needs this additive step for older development
     databases. ``table``/``column``/``definition`` are code constants (safe to
-    interpolate).
+    interpolate). Returns whether the column was just created — a caller with
+    a value to backfill from the old world can then do it exactly once.
     """
     existing = {
         row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
     }
-    if column not in existing:
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+    if column in existing:
+        return False
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+    return True
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set:
@@ -722,6 +793,38 @@ def _migrate_media_quality(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE media DROP COLUMN quality_score")
     if "quality_metric" in columns:
         conn.execute("ALTER TABLE media DROP COLUMN quality_metric")
+
+
+def _migrate_review_rule_scope(conn: sqlite3.Connection) -> None:
+    """Move review rules off datasets and onto prompt presets.
+
+    A rule describes what a *prompt* asks a caption to contain, so it now
+    belongs to the prompt preset rather than to one dataset. An older
+    database's rules are merged into a single deduplicated pool (rows whose
+    ``preset_title`` is empty), which :func:`src.storage.ensure_review_rules`
+    copies onto a preset the first time that preset's rules are read.
+
+    Deduplication keeps the oldest row of each identical rule and repoints
+    the findings of the dropped twins at it, so an existing queue still
+    resolves the rule that produced it.
+    """
+    if "dataset_id" not in _table_columns(conn, "review_rule"):
+        return
+    conn.execute(
+        "UPDATE review_finding SET rule_id = ("
+        "  SELECT MIN(twin.id) FROM review_rule twin"
+        "  JOIN review_rule mine ON mine.id = review_finding.rule_id"
+        "  WHERE twin.text = mine.text AND twin.kind = mine.kind"
+        "    AND twin.needs_image = mine.needs_image"
+        ") WHERE rule_id IS NOT NULL"
+    )
+    conn.execute(
+        "DELETE FROM review_rule WHERE id NOT IN ("
+        "  SELECT MIN(id) FROM review_rule"
+        "  GROUP BY text, kind, needs_image"
+        ")"
+    )
+    conn.execute("ALTER TABLE review_rule DROP COLUMN dataset_id")
 
 
 def _set_schema_version(conn: sqlite3.Connection, version: int) -> None:
@@ -837,6 +940,59 @@ def ensure_database(db_path=None):
                 "deploy_split_audio",
                 "deploy_split_audio INTEGER NOT NULL DEFAULT 0",
             )
+            # Deploy target (see src.deploy): which caption body lands in the
+            # sidecars, and whether a deploy deletes what no longer belongs.
+            _ensure_column(
+                conn,
+                "dataset",
+                "deploy_caption_type",
+                "deploy_caption_type TEXT NOT NULL DEFAULT ''",
+            )
+            _ensure_column(
+                conn,
+                "dataset",
+                "deploy_prune",
+                "deploy_prune INTEGER NOT NULL DEFAULT 1",
+            )
+            # The Deploy list is opt-in (see src.deploy): a dataset only gets
+            # a tile once it is added. A database from before the list had
+            # every dataset on the page, so the ones already pointed at a
+            # folder are carried over — once, at the column's creation, or
+            # undeploying one would put it back on every restart.
+            if _ensure_column(
+                conn,
+                "dataset",
+                "deploy_enabled",
+                "deploy_enabled INTEGER NOT NULL DEFAULT 0",
+            ):
+                conn.execute(
+                    "UPDATE dataset SET deploy_enabled = 1 "
+                    "WHERE TRIM(COALESCE(deploy_name, '')) != ''"
+                )
+            # Repeats layout, per dataset (it describes the trainer that
+            # dataset is fed to). Kohya folders is what the retired
+            # machine-wide setting defaulted to.
+            _ensure_column(
+                conn,
+                "dataset",
+                "deploy_layout",
+                "deploy_layout TEXT NOT NULL DEFAULT 'folders'",
+            )
+            # Balance solver settings (see src.balance): how far a family may
+            # sit from its target before the tab flags it, and how many times
+            # one media may be repeated to close the gap.
+            _ensure_column(
+                conn,
+                "dataset",
+                "balance_tolerance",
+                "balance_tolerance REAL NOT NULL DEFAULT 1.0",
+            )
+            _ensure_column(
+                conn,
+                "dataset",
+                "balance_max_repeats",
+                "balance_max_repeats INTEGER NOT NULL DEFAULT 20",
+            )
             for column, definition in (
                 ("favorite", "favorite INTEGER NOT NULL DEFAULT 0"),
                 ("width", "width INTEGER"),
@@ -869,6 +1025,10 @@ def ensure_database(db_path=None):
                 # backup) and the media's content identity.
                 ("wm_flattened", "wm_flattened INTEGER NOT NULL DEFAULT 0"),
                 ("wm_flat_sha", "wm_flat_sha TEXT"),
+                # Source video timing, filled by the Index chain: backs the
+                # duration badge and the grids' duration sorts.
+                ("duration_sec", "duration_sec REAL"),
+                ("source_fps", "source_fps REAL"),
             ):
                 _ensure_column(conn, "media", column, definition)
             # Watermark Lab v2 retired the media-level exclusion flag: an
@@ -884,6 +1044,15 @@ def ensure_database(db_path=None):
                 "CREATE INDEX IF NOT EXISTS idx_media_parent "
                 "ON media (parent_media_id) "
                 "WHERE parent_media_id IS NOT NULL"
+            )
+            # Same rule for the duration sort: a partial index over the
+            # videos that carry a duration, so ranking a large library by
+            # length stays a range scan. Images (NULL) rank last in both
+            # directions and never need the index.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_duration "
+                "ON media (duration_sec) "
+                "WHERE duration_sec IS NOT NULL"
             )
             _ensure_column(conn, "media_tag", "source", "source TEXT")
             # Subfolder mapping columns on the library table (see
@@ -928,6 +1097,13 @@ def ensure_database(db_path=None):
             # Per-metric quality scores now live in media_quality: backfill
             # from the old single-score columns, then drop them.
             _migrate_media_quality(conn)
+            # Review rules moved from the dataset to the prompt preset.
+            for column, definition in (
+                ("model_type", "model_type TEXT NOT NULL DEFAULT ''"),
+                ("preset_title", "preset_title TEXT NOT NULL DEFAULT ''"),
+            ):
+                _ensure_column(conn, "review_rule", column, definition)
+            _migrate_review_rule_scope(conn)
             _set_schema_version(conn, SCHEMA_VERSION)
     seed_default_tag_categories(target)
     seed_internal_library(target)

@@ -53,7 +53,9 @@ class TestScanRoutingAndTags:
         )
         summary = store.scan_library(parent)
 
-        assert summary["skipped"] == 1
+        # Nothing to skip file by file: the excluded folder is pruned from
+        # the walk, so sys/junk is never listed in the first place.
+        assert summary["skipped"] == 0
         # top + a + b + c ingested into the parent; sys/junk skipped.
         assert store.count_media_in_library(parent) == 4
         assert _names(files["top"]) == set()

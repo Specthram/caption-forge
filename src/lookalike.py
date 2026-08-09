@@ -147,12 +147,12 @@ class _UnionFind:
         return [members for members in buckets.values() if len(members) > 1]
 
 
-def _to_uint64(hex_values) -> np.ndarray:
+def to_uint64(hex_values) -> np.ndarray:
     """Return a uint64 array from 16-hex-char perceptual hash strings."""
     return np.array([int(value, 16) for value in hex_values], dtype=np.uint64)
 
 
-def _hamming_matrix(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+def hamming_matrix(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     """Return the pairwise Hamming distances between two uint64 vectors.
 
     ``left`` (length ``a``) against ``right`` (length ``b``) gives an
@@ -181,8 +181,8 @@ def _matched_pairs(
         i1 = min(i0 + _BLOCK, n)
         for j0 in range(i0, n, _BLOCK):
             j1 = min(j0 + _BLOCK, n)
-            dp = _hamming_matrix(phash[i0:i1], phash[j0:j1])
-            dd = _hamming_matrix(dhash[i0:i1], dhash[j0:j1])
+            dp = hamming_matrix(phash[i0:i1], phash[j0:j1])
+            dd = hamming_matrix(dhash[i0:i1], dhash[j0:j1])
             mask = (dp <= max_distance) & (dd <= max_distance)
             local_i, local_j = np.nonzero(mask)
             global_i = local_i + i0
@@ -264,8 +264,8 @@ def detect(media, similarity: float = DEFAULT_SIMILARITY) -> LookalikeResult:
             hashed_count=hashed_count,
             similarity=int(similarity),
         )
-    phash = _to_uint64(item["phash"] for item in usable)
-    dhash = _to_uint64(item["dhash"] for item in usable)
+    phash = to_uint64(item["phash"] for item in usable)
+    dhash = to_uint64(item["dhash"] for item in usable)
     pairs = _matched_pairs(phash, dhash, max_distance)
     union = _UnionFind(hashed_count)
     for i, j in pairs:

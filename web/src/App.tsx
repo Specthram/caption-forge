@@ -3,6 +3,7 @@
 import { AppShell } from "./components/templates/AppShell";
 import { CaptionView } from "./pages/CaptionView";
 import { DatasetsView } from "./pages/DatasetsView";
+import { DeployView } from "./pages/DeployView";
 import { LibrariesView } from "./pages/LibrariesView";
 import { MediaView } from "./pages/MediaView";
 import { SettingsView } from "./pages/SettingsView";
@@ -19,6 +20,7 @@ export default function App() {
       {view === "media" && <MediaView />}
       {view === "tags" && <TagsView />}
       {view === "libraries" && <LibrariesView />}
+      {view === "deploy" && <DeployView />}
       {view === "settings" && <SettingsView />}
       {view === "system" && <SystemView />}
     </AppShell>

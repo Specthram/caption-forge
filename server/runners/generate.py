@@ -134,9 +134,19 @@ def _review_all(progress: Progress, params, keys) -> int:
     from server.runners.review_run import review_run_body
     from server.schemas import ReviewRunBody
 
+    # The rules belong to the prompt preset these captions were just written
+    # with, so the run is scoped to the captioner profile's own preset — not
+    # to whichever one the panel has since moved to.
+    profile = (
+        model_profiles.get_profile(params.profile_id)
+        if params.profile_id is not None
+        else None
+    )
     body = ReviewRunBody(
         dataset_id=params.dataset_id,
         caption_type=params.caption_type,
+        model_type=(profile or {}).get("type", ""),
+        preset_title=(profile or {}).get("prompt", ""),
         media_ids=[int(key) for key in keys],
         judge_profile_id=params.review_judge_profile_id,
         scope="all",
@@ -144,23 +154,6 @@ def _review_all(progress: Progress, params, keys) -> int:
     )
     result = review_run_body(body)(progress)
     return result.get("findings", 0)
-
-
-def _video_sampling(profile: dict | None) -> captioner.VideoSampling:
-    """Return the profile's frame sampling (factory values without one).
-
-    A profile stored before the sampling moved onto profiles carries none of
-    the three fields until it is next saved, so each one falls back to the
-    factory value rather than raising.
-    """
-    if not profile:
-        return captioner.VideoSampling()
-    factory = captioner.VideoSampling()
-    return captioner.VideoSampling(
-        fps=profile.get("vid_fps") or factory.fps,
-        seconds=profile.get("vid_secs") or factory.seconds,
-        resolution=profile.get("vid_res") or factory.resolution,
-    )
 
 
 def _caption_one(
@@ -188,7 +181,7 @@ def _caption_one(
             seed,
             think_mode=think_mode,
             segment=segment,
-            sampling=_video_sampling(profile),
+            sampling=captioner.sampling_from_profile(profile),
         )
     return captioner.generate_caption(
         path,

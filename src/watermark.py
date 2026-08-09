@@ -117,6 +117,8 @@ def generate_patch(zone_id: int, prefs, prompt=None, seed=None):
         seed=seed,
         max_res=prefs.get("max_res", 1024),
         res_side=prefs.get("res_side", "long"),
+        steps=prefs.get("steps", 28),
+        guidance=prefs.get("guidance", 4.0),
     )
     elapsed_ms = int((time.monotonic() - started) * 1000)
     patch_sha = wm_compose.write_patch(zone_id, patch_image)

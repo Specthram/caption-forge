@@ -40,6 +40,12 @@ export const colors = {
   ok: "#6fbf73",
   warn: "#e0b356",
   danger: "#e06c5c",
+  // Muted surfaces of the two alert colours — a badge or a pill that has to
+  // say "look" without shouting: a detached family, a media the balancer
+  // dropped out of the train set.
+  warnBg: "#2e2513",
+  warnBorder: "#4a3d22",
+  dangerBg: "#2a1715",
   info: "#6fa8dc",
   fav: "#e06c9d",
   greenAlt: "#8bc48a",
@@ -67,6 +73,11 @@ export const colors = {
   clipBorder: "#24405c",
   clipHoverBg: "#182a3c",
   clipTrack: "#101116",
+  // The ▶ duration badge on a video thumbnail: the clip blue lightened, so it
+  // stays readable over a bright frame, on a near-opaque dark plate.
+  duration: "#8fbde8",
+  durationBg: "rgba(8,12,18,0.88)",
+  durationBorder: "rgba(111,168,220,0.45)",
 
   // Watermark Lab — a dedicated violet surface, so everything that touches
   // virtual patches reads apart from the ember actions and the blue grounding.
@@ -82,6 +93,25 @@ export const colors = {
   // violet accent above; clean is the ok green.
   watermarkAmber: "#e0b356",
   watermarkAmberBg: "#2a2312",
+
+  // Balance — the sibling-overlap violet: a media landing in two families at
+  // once is worth noticing, without being an error. Distinct from the ember
+  // actions and from the Watermark Lab's own violet surface.
+  mixed: "#c79be0",
+  mixedHover: "#e0c7f2",
+  mixedText: "#d5c3e8",
+  mixedBg: "#2b2130",
+  mixedPanel: "#221b28",
+  mixedBorder: "#4a3a55",
+
+  // Balance — the "exclude" surface: a family's negative words throw media
+  // back out, so they read as a muted danger, never as an action.
+  negLabel: "#b0685c",
+  negText: "#d99a8e",
+  negBg: "#241a18",
+  negBorder: "#47302c",
+  negBorderSoft: "#3a2b28",
+  negMuted: "#8a5a50",
 
   // Tag categories
   catCharacter: "#e06c9d",
@@ -243,6 +273,10 @@ export function clusterColor(index: number): string {
   return clusterColors[index % clusterColors.length];
 }
 
+// The Balance sunburst does not pick from a fixed list: a root family takes
+// a hue by its order and its descendants shade it, so a whole branch reads
+// as one colour. See `lib/balance.ts` (ROOT_HUES / nodeColor).
+
 /** Tag chip colour by category name (falls back to general grey). */
 export function categoryColor(name: string | null | undefined): string {
   switch ((name || "").toLowerCase()) {
@@ -297,14 +331,14 @@ export function watermarkScore(score: number | null | undefined): string {
   return colors.danger;
 }
 
-/** Deploy dot colour by backend status string. */
+/** Deploy dot colour by backend status string (which is lower-case). */
 export function deployColor(status: string | null | undefined): string {
-  switch (status) {
-    case "GREEN":
+  switch ((status ?? "").toLowerCase()) {
+    case "green":
       return colors.ok;
-    case "ORANGE":
+    case "orange":
       return colors.warn;
-    case "RED":
+    case "red":
       return colors.danger;
     default:
       return colors.textFaint;

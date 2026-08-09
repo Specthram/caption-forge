@@ -13,6 +13,23 @@ from src import thumbnails
 
 
 @pytest.fixture(autouse=True)
+def _empty_composer_corpus_cache():
+    """Drop the composer's cross-request corpus cache around each test.
+
+    The cache is process-wide and keyed on the dataset id, while every
+    test reseeds a throwaway database that hands out the same ids: a test
+    would otherwise read the previous one's corpus.
+    """
+    from server.routers import (  # pylint: disable=import-outside-toplevel
+        datasets,
+    )
+
+    datasets.forget_corpus()
+    yield
+    datasets.forget_corpus()
+
+
+@pytest.fixture(autouse=True)
 def _isolated_user_config(monkeypatch, tmp_path):
     """Redirect the user config layer to a throwaway per-test folder.
 

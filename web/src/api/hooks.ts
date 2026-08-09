@@ -8,6 +8,7 @@
 
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -20,6 +21,16 @@ import type {
   AutobuildSuggestedTag,
   AutobuildUpgrade,
   AutobuildUpgrades,
+  BalanceDistribution,
+  BalanceGrid,
+  BalanceNode,
+  BalanceSettings,
+  DeployFleet,
+  DeployLayout,
+  DeployOrphans,
+  DeploySettings,
+  DeployState,
+  DeployTarget,
   CaptionGrid,
   CaptionGroundingResponse,
   CaptionReplaceCount,
@@ -82,6 +93,7 @@ import type {
   VideoConfig,
   WatermarkBox,
   WatermarkConfig,
+  WatermarkEngine,
   WatermarkInventory,
   WatermarkMedia,
   WatermarkPrefs,
@@ -98,6 +110,12 @@ export interface GridParams {
   /** Live Search & replace term: keeps only captions that literally match. */
   search: string;
   search_ignore_case: boolean;
+  /**
+   * Grid ordering, ranked in SQL because the grid pages in the database:
+   * `default` (file name, each alias after the media it frames), a quality,
+   * dimension or duration key. See `GRID_SORTS` in `server/routers/datasets`.
+   */
+  sort: string;
 }
 
 // -- Queries ----------------------------------------------------------------
@@ -556,13 +574,127 @@ export function useJobResult<T>(jobId: string | null, finished: boolean) {
 
 // -- Mutation helpers -------------------------------------------------------
 
+/**
+ * Invalidate everything derived from *what a dataset holds*.
+ *
+ * Balance measures the dataset's media and their tags, and re-solves a
+ * repeat count for each; Deploy diffs those repeats against the folders on
+ * disk. So the moment a media joins, leaves, is hidden, re-tagged or
+ * re-captioned, both are describing a dataset that no longer exists — and
+ * neither of them has any other way of finding out. Every mutation that
+ * changes the set has to call this.
+ */
+function useDatasetContentInvalidator() {
+  const client = useQueryClient();
+  return () => {
+    client.invalidateQueries({ queryKey: ["balance-distribution"] });
+    client.invalidateQueries({ queryKey: ["balance-grid"] });
+    client.invalidateQueries({ queryKey: ["deploy-state"] });
+    client.invalidateQueries({ queryKey: ["deploy-target"] });
+    client.invalidateQueries({ queryKey: ["deploy-status"] });
+    client.invalidateQueries({ queryKey: ["deploy-orphans"] });
+  };
+}
+
 /** Invalidate every cache that a caption/media change can affect. */
 function useCaptionInvalidator() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
+    invalidateContent();
   };
+}
+
+// -- Balance (family distribution + repeats solver) --------------------------
+
+/** The family tree saved with a dataset (the Balance tab's left panel). */
+export function useBalanceTree(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["balance-groups", datasetId],
+    queryFn: () =>
+      api.get<{ tree: BalanceNode[] }>("/balance/groups", {
+        dataset_id: datasetId,
+      }),
+    enabled: datasetId != null,
+  });
+}
+
+/** Replace a dataset's family tree (the whole tree, every edit). */
+export function useSaveBalanceTree() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { dataset_id: number; tree: BalanceNode[] }) =>
+      api.put<{ tree: BalanceNode[] }>("/balance/groups", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["balance-groups", vars.dataset_id], data);
+      client.invalidateQueries({ queryKey: ["balance-distribution"] });
+      client.invalidateQueries({ queryKey: ["balance-grid"] });
+    },
+  });
+}
+
+/**
+ * Replace a dataset's solver settings (tolerance + repeat ceiling).
+ *
+ * Both live on the dataset, so moving a slider re-solves every repeat count
+ * — the distribution and the grid are dropped on purpose.
+ */
+export function useSaveBalanceSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      tolerance: number;
+      max_repeats: number;
+    }) => api.put<BalanceSettings>("/balance/settings", vars),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["balance-distribution"] });
+      client.invalidateQueries({ queryKey: ["balance-grid"] });
+    },
+  });
+}
+
+/** How the dataset's media spread across those families (sunburst + legend). */
+export function useBalanceDistribution(
+  datasetId: number | null,
+  includeHidden: boolean,
+) {
+  return useQuery({
+    queryKey: ["balance-distribution", datasetId, includeHidden],
+    queryFn: () =>
+      api.get<BalanceDistribution>("/balance/distribution", {
+        dataset_id: datasetId,
+        include_hidden: includeHidden,
+      }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export interface BalanceGridParams {
+  dataset_id: number;
+  /** The selected family id, "none" for the rest, "" for every media. */
+  node: string;
+  include_hidden: boolean;
+  offset: number;
+  limit: number;
+  quality_metric: string;
+}
+
+/** One paged screen of the media behind a family (or behind them all). */
+export function useBalanceGrid(params: BalanceGridParams, enabled: boolean) {
+  return useQuery({
+    queryKey: ["balance-grid", params],
+    queryFn: () =>
+      api.get<BalanceGrid>(
+        "/balance/grid",
+        params as unknown as Record<string, unknown>,
+      ),
+    enabled,
+    placeholderData: (prev) => prev,
+  });
 }
 
 // -- Caption mutations ------------------------------------------------------
@@ -650,19 +782,6 @@ export function useSelectRevision() {
         `/captions/media/${vars.key}/revision`,
         { revision_id: vars.revision_id },
         { dataset_id: vars.dataset_id, caption_type: vars.caption_type },
-      ),
-    onSuccess: invalidate,
-  });
-}
-
-export function useSetRepeats() {
-  const invalidate = useCaptionInvalidator();
-  return useMutation({
-    mutationFn: (vars: { key: string; dataset_id: number; repeats: number }) =>
-      api.post(
-        `/captions/media/${vars.key}/repeats`,
-        { repeats: vars.repeats },
-        { dataset_id: vars.dataset_id },
       ),
     onSuccess: invalidate,
   });
@@ -812,14 +931,19 @@ export function useLoadProfile() {
 }
 
 /**
- * Remember the prompt preset last used with a profile. Fire-and-forget (no
- * query invalidation): the panel tracks the live selection locally, this only
- * persists it so the profile reopens on the same preset next session.
+ * Remember the prompt preset last used with a profile.
+ *
+ * The Caption panel tracks the live selection locally, but the profile's
+ * remembered title is what everything else reads the active preset from —
+ * the Review rail scopes its rules to it — so the profiles cache is
+ * refreshed once the write lands.
  */
 export function useRememberPrompt() {
+  const client = useQueryClient();
   return useMutation({
     mutationFn: (vars: { id: number; title: string }) =>
       api.post(`/profiles/${vars.id}/prompt`, { title: vars.title }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["profiles"] }),
   });
 }
 
@@ -893,27 +1017,30 @@ export function useIntegrityReview() {
 /** Drop every review cache a rule/finding change can affect. */
 function useReviewInvalidator() {
   const client = useQueryClient();
-  return (datasetId?: number) => {
+  return () => {
     client.invalidateQueries({ queryKey: ["review-findings"] });
     client.invalidateQueries({ queryKey: ["review-counts"] });
-    if (datasetId != null) {
-      client.invalidateQueries({ queryKey: ["review-rules", datasetId] });
-    }
+    client.invalidateQueries({ queryKey: ["review-rules"] });
     // Accepting a finding writes a new revision → the grids/panels are stale.
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
   };
 }
 
-/** A dataset's review rules (the builtin presets are seeded on first read). */
-export function useReviewRules(datasetId: number | null) {
+/**
+ * A prompt preset's review rules (the builtin presets are seeded on first
+ * read). Rules belong to the preset the captions were written with, so they
+ * follow it across every dataset it captions.
+ */
+export function useReviewRules(modelType: string, presetTitle: string) {
   return useQuery({
-    queryKey: ["review-rules", datasetId],
+    queryKey: ["review-rules", modelType, presetTitle],
     queryFn: () =>
       api.get<{ rules: ReviewRule[] }>("/review/rules", {
-        dataset_id: datasetId,
+        model_type: modelType,
+        preset_title: presetTitle,
       }),
-    enabled: datasetId != null,
+    enabled: !!modelType && !!presetTitle,
   });
 }
 
@@ -949,37 +1076,32 @@ export function useCreateReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
     mutationFn: (vars: {
-      dataset_id: number;
+      model_type: string;
+      preset_title: string;
       text: string;
       needs_image: boolean;
     }) => api.post<{ rule: ReviewRule }>("/review/rules", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
 export function useUpdateReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
-    mutationFn: (vars: {
-      id: number;
-      dataset_id: number;
-      enabled?: boolean;
-      text?: string;
-    }) =>
+    mutationFn: (vars: { id: number; enabled?: boolean; text?: string }) =>
       api.patch<{ rule: ReviewRule }>(`/review/rules/${vars.id}`, {
         enabled: vars.enabled ?? null,
         text: vars.text ?? null,
       }),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
 export function useDeleteReviewRule() {
   const invalidate = useReviewInvalidator();
   return useMutation({
-    mutationFn: (vars: { id: number; dataset_id: number }) =>
-      api.del(`/review/rules/${vars.id}`),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    mutationFn: (vars: { id: number }) => api.del(`/review/rules/${vars.id}`),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -989,6 +1111,8 @@ export function useRunReview() {
     mutationFn: (vars: {
       dataset_id: number;
       caption_type: string;
+      model_type?: string;
+      preset_title?: string;
       media_ids: number[] | null;
       judge_profile_id: number | null;
       scope: string;
@@ -1032,7 +1156,7 @@ export function useRejectAll() {
   return useMutation({
     mutationFn: (vars: { dataset_id: number }) =>
       api.post<{ rejected: number }>("/review/findings/reject_all", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -1042,7 +1166,7 @@ export function useClearReviewHistory() {
   return useMutation({
     mutationFn: (vars: { dataset_id: number }) =>
       api.post<{ cleared: number }>("/review/findings/clear_history", vars),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -1055,7 +1179,7 @@ export function useDecideBulk() {
         dataset_id: vars.dataset_id,
         rule_id: vars.rule_id ?? null,
       }),
-    onSuccess: (_data, vars) => invalidate(vars.dataset_id),
+    onSuccess: () => invalidate(),
   });
 }
 
@@ -1180,7 +1304,160 @@ export function useHeatResult(jobId: string | null, finished: boolean) {
 
 // -- Deploy -----------------------------------------------------------------
 
+/** Drop everything the Deploy workspace derives from the folders on disk. */
+function useDeployInvalidator() {
+  const client = useQueryClient();
+  return () => {
+    client.invalidateQueries({ queryKey: ["deploy-fleet"] });
+    client.invalidateQueries({ queryKey: ["deploy-state"] });
+    client.invalidateQueries({ queryKey: ["deploy-target"] });
+    client.invalidateQueries({ queryKey: ["deploy-status"] });
+  };
+}
+
+/** The workspace's frame: root, the roll and the clashes — one fast read. */
+export function useDeployFleet(captionType: string) {
+  return useQuery({
+    queryKey: ["deploy-fleet", captionType],
+    queryFn: () =>
+      api.get<DeployFleet>("/deploy/fleet", { caption_type: captionType }),
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Folders under the root no listed dataset claims — reported, never wiped. */
+export function useDeployOrphans() {
+  return useQuery({
+    queryKey: ["deploy-orphans"],
+    queryFn: () => api.get<DeployOrphans>("/deploy/orphans"),
+    placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Every dataset's deploy state, one request per dataset.
+ *
+ * There is no stored state to refresh: these reads *are* the rescan, which is
+ * why the view can offer one as a plain invalidation. Split per dataset so a
+ * tile appears the moment its own folder has been diffed, and so the view can
+ * say how many are left rather than showing nothing for a minute.
+ */
+export function useDeployStates(datasetIds: number[]) {
+  return useQueries({
+    queries: datasetIds.map((datasetId) => ({
+      queryKey: ["deploy-state", datasetId],
+      queryFn: () =>
+        api.get<DeployState>("/deploy/state", { dataset_id: datasetId }),
+      placeholderData: (prev: DeployState | undefined) => prev,
+    })),
+  });
+}
+
+/**
+ * One dataset's deploy state, for the Caption sidebar's shortcut row.
+ *
+ * Carries the live estimate the row reads — how many media go in, how many
+ * files come out once the solver's repeats are applied.
+ */
+export function useDeployStatus(datasetId: number | null, captionType: string) {
+  return useQuery({
+    queryKey: ["deploy-status", datasetId, captionType],
+    queryFn: () =>
+      api.get<{
+        status: string;
+        folder: string | null;
+        media: number;
+        files: number;
+        excluded: number;
+      }>("/deploy/status", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+      }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** One dataset's panel: its target, its differential plan and its history. */
+export function useDeployTarget(datasetId: number | null) {
+  return useQuery({
+    queryKey: ["deploy-target", datasetId],
+    queryFn: () =>
+      api.get<DeployTarget>("/deploy/target", { dataset_id: datasetId }),
+    enabled: datasetId != null,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** The machine-wide deploy root. */
+export function useDeploySettings() {
+  return useQuery({
+    queryKey: ["deploy-settings"],
+    queryFn: () => api.get<DeploySettings>("/deploy/settings"),
+  });
+}
+
+/** Patch the deploy root; every folder state is derived from it. */
+export function useSaveDeploySettings() {
+  const client = useQueryClient();
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: (vars: { root?: string }) =>
+      api.put<DeploySettings>("/deploy/settings", vars),
+    onSuccess: (data) => {
+      client.setQueryData(["deploy-settings"], data);
+      invalidate();
+    },
+  });
+}
+
+/** Patch one dataset's deploy target (path, layout, resize, caption, …). */
+export function useSaveDeployTarget() {
+  const invalidate = useDeployInvalidator();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      target?: string;
+      layout?: DeployLayout;
+      resolution?: number;
+      caption_type?: string;
+      split?: boolean;
+      prune?: boolean;
+    }) => api.put<DeployTarget>("/deploy/target", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      invalidate();
+    },
+  });
+}
+
+/** Replace a dataset's trigger words from the panel's one-line field. */
+export function useSaveDeployTrigger() {
+  const invalidate = useDeployInvalidator();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { dataset_id: number; words: string }) =>
+      api.put<DeployTarget>("/deploy/trigger", vars),
+    onSuccess: (data, vars) => {
+      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      invalidate();
+    },
+  });
+}
+
+/** Put a dataset on the deploy list — nothing is written until it syncs. */
+export function useAddToDeployList() {
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: (datasetId: number) =>
+      api.post<DeployState>("/deploy/add", { dataset_id: datasetId }),
+    onSuccess: invalidate,
+  });
+}
+
 export function useDeploy() {
+  const invalidate = useDeployInvalidator();
   return useMutation({
     mutationFn: (vars: { dataset_id: number; caption_type: string }) =>
       api.post<{ job_id: string }>(
@@ -1188,13 +1465,39 @@ export function useDeploy() {
         { dataset_id: vars.dataset_id },
         { caption_type: vars.caption_type },
       ),
+    onSuccess: invalidate,
+  });
+}
+
+/** Queue a sync of every listed dataset the diff found out of date. */
+export function useDeployAll() {
+  const invalidate = useDeployInvalidator();
+  return useMutation({
+    mutationFn: () =>
+      api.post<{
+        jobs: { dataset_id: number; job_id: string }[];
+        count: number;
+        /** Datasets left out because another one writes to their folder. */
+        skipped: string[];
+      }>("/deploy/all", {}),
+    onSuccess: invalidate,
   });
 }
 
 export function useUndeploy() {
+  const invalidate = useDeployInvalidator();
   return useMutation({
     mutationFn: (datasetId: number) =>
       api.post("/deploy/undeploy", { dataset_id: datasetId }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Open a dataset's deploy folder in the system file browser. */
+export function useOpenDeployFolder() {
+  return useMutation({
+    mutationFn: (datasetId: number) =>
+      api.post<{ folder: string }>("/deploy/open", { dataset_id: datasetId }),
   });
 }
 
@@ -1256,9 +1559,18 @@ export function useDeletePrompt() {
 
 // -- Datasets (management) --------------------------------------------------
 
+/**
+ * Drop the dataset list — and everything derived from what the datasets
+ * hold, since every caller here creates, deletes or re-composes one: the
+ * Balance counts and the Deploy fleet both read the membership.
+ */
 function useDatasetsInvalidator() {
   const client = useQueryClient();
-  return () => client.invalidateQueries({ queryKey: ["datasets"] });
+  const invalidateContent = useDatasetContentInvalidator();
+  return () => {
+    invalidateContent();
+    client.invalidateQueries({ queryKey: ["datasets"] });
+  };
 }
 
 export function useDatasetMedia(
@@ -1267,6 +1579,7 @@ export function useDatasetMedia(
   limit: number,
   qualityMetric: string,
   mediaType: string = "all",
+  sort: string = "default",
 ) {
   return useQuery({
     queryKey: [
@@ -1276,6 +1589,7 @@ export function useDatasetMedia(
       limit,
       qualityMetric,
       mediaType,
+      sort,
     ],
     queryFn: () =>
       api.get<MediaGridPage>(`/datasets/${datasetId}/media`, {
@@ -1283,6 +1597,7 @@ export function useDatasetMedia(
         limit,
         quality_metric: qualityMetric,
         media_type: mediaType,
+        sort,
       }),
     enabled: datasetId != null,
     placeholderData: (prev) => prev,
@@ -1297,7 +1612,9 @@ export function useDatasetMedia(
  */
 function useCropInvalidator() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
+    invalidateContent();
     client.invalidateQueries({ queryKey: ["dataset-media"] });
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
@@ -1392,7 +1709,9 @@ export function useDeleteCrop() {
  */
 function useClipInvalidator() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
+    invalidateContent();
     client.invalidateQueries({ queryKey: ["dataset-media"] });
     client.invalidateQueries({ queryKey: ["caption-grid"] });
     client.invalidateQueries({ queryKey: ["media-detail"] });
@@ -1582,8 +1901,17 @@ export interface ComposeParams {
   sort?: string;
   semantic_q?: string;
   selected_ids?: number[];
+  /** Ask for the whole filtered id list — "Select all" only. */
+  want_ids?: boolean;
 }
 
+/**
+ * One page of the composer's candidates.
+ *
+ * A POST, not a GET: ``selected_ids`` is an input of the ranking and is
+ * unbounded, so it travels in the body rather than as a query string a
+ * library-wide selection would blow past.
+ */
 export function useDatasetCandidates(
   datasetId: number | null,
   params: ComposeParams,
@@ -1592,11 +1920,30 @@ export function useDatasetCandidates(
   return useQuery({
     queryKey: ["dataset-candidates", datasetId, params],
     queryFn: () =>
-      api.get<ComposeCandidatesPage>(`/datasets/${datasetId}/candidates`, {
-        ...params,
-      }),
+      api.post<ComposeCandidatesPage>(
+        `/datasets/${datasetId}/candidates`,
+        params,
+      ),
     enabled: enabled && datasetId != null,
     placeholderData: (prev) => prev,
+  });
+}
+
+/**
+ * Fetch every filtered candidate id, for "Select all".
+ *
+ * The page query never carries the list — at library scale it dwarfs the
+ * payload — so the button asks for it once, on click.
+ */
+export function useComposeCandidateIds(datasetId: number | null) {
+  return useMutation({
+    mutationFn: (params: ComposeParams) =>
+      api.post<ComposeCandidatesPage>(`/datasets/${datasetId}/candidates`, {
+        ...params,
+        offset: 0,
+        limit: 0,
+        want_ids: true,
+      }),
   });
 }
 
@@ -1675,14 +2022,32 @@ export function useDeleteDataset() {
   });
 }
 
+/**
+ * The ids of every media a dataset links — the composer's starting pick.
+ *
+ * Ids, not cards: the modal opens on the whole set (it is the selection it
+ * resumes), which no page of the media grid can give it.
+ */
+export function useDatasetMediaIds(datasetId: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["dataset-media-ids", datasetId],
+    queryFn: () =>
+      api.get<{ ids: number[] }>(`/datasets/${datasetId}/media/ids`),
+    enabled: enabled && datasetId != null,
+  });
+}
+
 export function useAddDatasetMedia() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return useMutation({
     mutationFn: (vars: { id: number; media_ids: number[] }) =>
       api.post(`/datasets/${vars.id}/media`, { media_ids: vars.media_ids }),
     onSuccess: (_data, vars) => {
+      invalidateContent();
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
+      client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-candidates", vars.id] });
     },
   });
@@ -1690,14 +2055,17 @@ export function useAddDatasetMedia() {
 
 export function useRemoveDatasetMedia() {
   const client = useQueryClient();
+  const invalidateContent = useDatasetContentInvalidator();
   return useMutation({
     mutationFn: (vars: { id: number; media_ids: number[] }) =>
       api.del(`/datasets/${vars.id}/media`, undefined, {
         media_ids: vars.media_ids,
       }),
     onSuccess: (_data, vars) => {
+      invalidateContent();
       client.invalidateQueries({ queryKey: ["datasets"] });
       client.invalidateQueries({ queryKey: ["dataset-media", vars.id] });
+      client.invalidateQueries({ queryKey: ["dataset-media-ids", vars.id] });
       client.invalidateQueries({ queryKey: ["dataset-candidates", vars.id] });
     },
   });
@@ -2403,10 +2771,14 @@ export function useRunTagger() {
 /** Invalidate the media grid + detail (after a tag edit). */
 export function useMediaInvalidator() {
   const client = useQueryClient();
+  // A tag is the whole of what the Balance tab matches on, and what it
+  // solves feeds the deploy.
+  const invalidateContent = useDatasetContentInvalidator();
   return () => {
     client.invalidateQueries({ queryKey: ["library-grid"] });
     client.invalidateQueries({ queryKey: ["media-full"] });
     client.invalidateQueries({ queryKey: ["nav-counts"] });
+    invalidateContent();
   };
 }
 
@@ -2429,6 +2801,28 @@ export function useWatermarkConfig() {
   return useQuery({
     queryKey: ["watermark-config"],
     queryFn: () => api.get<WatermarkConfig>("/watermarks/config"),
+  });
+}
+
+/**
+ * Residency of the klein pipeline — polled like the VLM status, since the Lab
+ * leaves it loaded between jobs and the sidebar offers to eject it.
+ */
+export function useWatermarkEngine() {
+  return useQuery({
+    queryKey: ["watermark-engine"],
+    queryFn: () => api.get<WatermarkEngine>("/watermarks/engine"),
+    refetchInterval: 4000,
+  });
+}
+
+export function useUnloadWatermarkEngine() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api.post<WatermarkEngine>("/watermarks/engine/unload", {}),
+    onSuccess: () =>
+      client.invalidateQueries({ queryKey: ["watermark-engine"] }),
   });
 }
 

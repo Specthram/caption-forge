@@ -1,11 +1,15 @@
 """Dataset routes: CRUD, media links, trigger words, composer, report."""
 
-from fastapi import APIRouter, HTTPException, Query
+import threading
+import time
+
+from fastapi import APIRouter, HTTPException
 
 from server.jobs import manager
 from server.routers import clips, crops
 from server.runners import dataset_report as report_runner
 from server.schemas import (
+    ComposeCandidatesBody,
     ComposePreviewBody,
     DatasetCreateBody,
     DatasetReportBody,
@@ -20,6 +24,32 @@ from src import sqlite_store as store
 from src.media import is_video_file
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
+
+# Sort keys the dataset grid accepts. "default" is the grid's own file-name
+# order (each alias right after the media it frames) and maps to None; the
+# duration sorts rank a video alias on its *segment* length, not on the
+# mother video's (see src.sqlite_store.datasets._dataset_media_order).
+# The caption-score sorts only rank a listing that knows which caption type
+# it shows — the Caption tab's grid passes one; elsewhere they fall back to
+# the default order (see src.sqlite_store.datasets._dataset_media_order).
+GRID_SORTS = {
+    "default": None,
+    "quality_desc": store.SORT_QUALITY_DESC,
+    "quality_asc": store.SORT_QUALITY_ASC,
+    "dimension_desc": store.SORT_DIMENSION_DESC,
+    "dimension_asc": store.SORT_DIMENSION_ASC,
+    "duration_desc": store.SORT_DURATION_DESC,
+    "duration_asc": store.SORT_DURATION_ASC,
+    "caption_score_desc": store.SORT_CAPTION_SCORE_DESC,
+    "caption_score_asc": store.SORT_CAPTION_SCORE_ASC,
+}
+
+# The composer's corpus, memoised across the requests of one modal session
+# (see :func:`_corpus_of`). One entry, guarded by a lock because FastAPI
+# runs sync endpoints on a threadpool.
+_CORPUS_CACHE: dict = {}
+_CORPUS_LOCK = threading.Lock()
+_CORPUS_TTL = 300.0
 
 
 def _media_card(item: dict) -> dict:
@@ -38,6 +68,11 @@ def _media_card(item: dict) -> dict:
         # candidates), which belong to no dataset yet.
         "hidden": bool(item.get("hidden")),
         "is_video": is_video_file(f"x.{item['file_extension']}"),
+        # Source video timing: the ▶ duration badge and its tooltip. A video
+        # alias never shows it — its ✂ badge already carries the segment's
+        # own length, and the mother video's would read as the clip's.
+        "duration": item.get("duration_sec"),
+        "source_fps": item.get("source_fps"),
         "crop": crops.crop_card(item),
         "clip": clips.clip_card(item),
     }
@@ -98,6 +133,7 @@ def dataset_media(
     limit: int = 60,
     quality_metric: str | None = None,
     media_type: str = store.MEDIA_TYPE_ANY,
+    sort: str = "default",
 ) -> dict:
     """Return one page of a dataset's media as cards."""
     total = store.count_media_in_dataset(dataset_id, media_type=media_type)
@@ -107,6 +143,7 @@ def dataset_media(
         limit,
         quality_metric_selected=quality_metric,
         media_type=media_type,
+        sort=GRID_SORTS.get(sort),
     )
     return {"total": total, "items": [_media_card(item) for item in page]}
 
@@ -129,10 +166,23 @@ def dataset_media_counts(dataset_id: int) -> dict:
     }
 
 
+@router.get("/{dataset_id}/media/ids")
+def dataset_media_ids(dataset_id: int) -> dict:
+    """Return the ids of the media a dataset links.
+
+    The composer opens on them: they are its starting selection, ticked
+    like any other pick, so a picking session resumes where the last one
+    stopped. Ids only — no disk stat, no card — because the modal needs
+    the *whole* set, not a page.
+    """
+    return {"ids": sorted(store.media_ids_in_dataset(dataset_id))}
+
+
 @router.post("/{dataset_id}/media")
 def add_media(dataset_id: int, body: MediaIdsBody) -> dict:
     """Link media to the dataset (never copied)."""
     added = store.add_media_ids_to_dataset(dataset_id, body.media_ids)
+    forget_corpus()
     return {"added": added}
 
 
@@ -140,6 +190,7 @@ def add_media(dataset_id: int, body: MediaIdsBody) -> dict:
 def remove_media(dataset_id: int, body: MediaIdsBody) -> dict:
     """Unlink media from the dataset."""
     removed = store.remove_media_ids_from_dataset(dataset_id, body.media_ids)
+    forget_corpus()
     return {"removed": removed}
 
 
@@ -153,8 +204,8 @@ def _vectors_of(model_id: str, media_ids) -> dict:
     }
 
 
-def _corpus_of(dataset_id: int, filters) -> tuple:
-    """Return the composer's ``(corpus, pool)`` for one dataset.
+def _build_corpus(dataset_id: int, filters) -> object:
+    """Read the composer's corpus for one dataset out of the repository.
 
     The pool is the *tag-scoped* candidate set: the tag filter runs in
     SQL (it is a membership test the database answers best), everything
@@ -163,20 +214,59 @@ def _corpus_of(dataset_id: int, filters) -> tuple:
     relative to the other candidates — no single page can answer them.
     """
     members = store.media_in_dataset(dataset_id)
+    # The pool keeps the dataset's own media: the composer opens on the
+    # selection as it stands, ticked, and unticking one is how it leaves the
+    # dataset. They are candidates like the others — same filters, same
+    # ranking — and `corpus.dataset` stays the *baseline* the delta reads
+    # against.
     pool = store.library_media_set(
         tag_ids=filters["tag_ids"] or None,
         match=filters["match"],
         exclude_tag_ids=filters["exclude_tag_ids"] or None,
-        not_in_dataset_id=dataset_id,
     )
-    ids = [item["id"] for item in members + pool]
-    corpus = dataset_compose.build_corpus(
+    ids = sorted({item["id"] for item in members + pool})
+    return dataset_compose.build_corpus(
         members,
         pool,
         _vectors_of(embeddings.MODEL_ID, ids),
         store.media_hashes(ids),
     )
-    return corpus, pool
+
+
+def _corpus_of(dataset_id: int, filters) -> tuple:
+    """Return the composer's ``(corpus, pool)``, cached across requests.
+
+    One composer session fires ``/candidates`` on every filter move and
+    ``/compose/preview`` on every pick, and the corpus behind both is the
+    same object every time: the media dicts, their vectors and the PCA
+    layout depend on the dataset and the tag scope, never on the rest of
+    the rail. Rebuilding it per request is what made a 100k-media library
+    unusable. Only the newest one is kept — the composer is a modal, there
+    is one at a time — and it is dropped as soon as the dataset's
+    membership changes or :data:`_CORPUS_TTL_SECONDS` elapses (an index or
+    a scan run elsewhere moves the pool under it).
+    """
+    key = (
+        dataset_id,
+        tuple(sorted(filters["tag_ids"])),
+        tuple(sorted(filters["exclude_tag_ids"])),
+        filters["match"],
+    )
+    with _CORPUS_LOCK:
+        stamp, cached = _CORPUS_CACHE.get(key, (0.0, None))
+        if cached is not None and time.monotonic() - stamp < _CORPUS_TTL:
+            return cached, cached.pool
+    corpus = _build_corpus(dataset_id, filters)
+    with _CORPUS_LOCK:
+        _CORPUS_CACHE.clear()
+        _CORPUS_CACHE[key] = (time.monotonic(), corpus)
+    return corpus, corpus.pool
+
+
+def forget_corpus() -> None:
+    """Drop the cached composer corpus (the candidate set moved)."""
+    with _CORPUS_LOCK:
+        _CORPUS_CACHE.clear()
 
 
 def _semantic_relevance(query: str, media_ids) -> dict | None:
@@ -215,6 +305,7 @@ def _candidate_card(row: dict, metric: str) -> dict:
     card["gain"] = row["gain"]
     card["near_dup"] = row["near_dup"]
     card["in_gap"] = row["in_gap"]
+    card["in_dataset"] = row["in_dataset"]
     card["xy"] = row["xy"]
     card["metric"] = metric
     return card
@@ -231,73 +322,69 @@ def _metric_choices() -> list:
     return chips
 
 
-@router.get("/{dataset_id}/candidates")
-def candidates(  # pylint: disable=too-many-arguments
-    # pylint: disable=too-many-positional-arguments
-    dataset_id: int,
-    offset: int = 0,
-    limit: int = 60,
-    tag_ids: list[int] = Query(default=[]),
-    exclude_tag_ids: list[int] = Query(default=[]),
-    match: str = "any",
-    favorites_only: bool = False,
-    metric: str = quality.DEFAULT_METRIC,
-    min_score: float = 0.0,
-    min_side: int = 0,
-    exclude_blur: bool = False,
-    exclude_noise: bool = False,
-    media_type: str = dataset_compose.MEDIA_TYPE_ANY,
-    hide_near_dups: bool = False,
-    gaps_only: bool = False,
-    similar_to_selection: bool = False,
-    sort: str = dataset_compose.SORT_QUALITY,
-    semantic_q: str = "",
-    selected_ids: list[int] = Query(default=[]),
-) -> dict:
-    """Return the composer's candidates: library media not in the dataset.
+@router.post("/{dataset_id}/candidates")
+def candidates(dataset_id: int, body: ComposeCandidatesBody) -> dict:
+    """Return the composer's grid: the candidates, plus what is already in.
+
+    The candidates are the library media the dataset does not hold; the
+    dataset's own media come back too, flagged ``in_dataset`` so the grid
+    can tick and lock them, and counted apart under ``members``.
 
     Beyond the page itself, the payload carries what the composer draws
-    around it: how many candidates fall in an empty zone of the corpus,
-    the map point of every filtered candidate (not just the page) and the
-    static choices of the left rail.
+    around it: how many candidates fall in an empty zone of the corpus and
+    a sampled map cloud of the filtered set (not just the page).
+
+    A POST, not a GET: the selection is a request *input* — it moves the
+    diversity gain and the near-duplicate links of every candidate — and a
+    library-wide "Select all" would otherwise put a hundred thousand
+    repeated ``selected_ids`` in the query string.
     """
     corpus, pool = _corpus_of(
         dataset_id,
         {
-            "tag_ids": tag_ids,
-            "exclude_tag_ids": exclude_tag_ids,
-            "match": match,
+            "tag_ids": body.tag_ids,
+            "exclude_tag_ids": body.exclude_tag_ids,
+            "match": body.match,
         },
     )
     pool_ids = [item["id"] for item in pool]
     filters = dataset_compose.Filters(
-        metric=metric,
-        min_score=min_score,
-        min_side=min_side,
-        exclude_blur=exclude_blur,
-        exclude_noise=exclude_noise,
-        favorites_only=favorites_only,
-        media_type=media_type,
-        hide_near_dups=hide_near_dups,
-        gaps_only=gaps_only,
-        similar_to_selection=similar_to_selection,
-        sort=sort,
+        metric=body.metric,
+        min_score=body.min_score,
+        min_side=body.min_side,
+        exclude_blur=body.exclude_blur,
+        exclude_noise=body.exclude_noise,
+        favorites_only=body.favorites_only,
+        media_type=body.media_type,
+        hide_near_dups=body.hide_near_dups,
+        gaps_only=body.gaps_only,
+        similar_to_selection=body.similar_to_selection,
+        sort=body.sort,
     )
     rows = dataset_compose.candidates(
         corpus,
         filters,
-        set(selected_ids),
-        _semantic_relevance(semantic_q, pool_ids),
+        set(body.selected_ids),
+        _semantic_relevance(body.semantic_q, pool_ids),
     )
-    page = rows[offset : offset + limit]
+    # The dataset's own media are rows of the grid like any other, but they
+    # are not *candidates*: neither the counter, nor "Select all", nor the
+    # map's candidate cloud (they are drawn as the dataset layer) count them.
+    member_ids = {item["id"] for item in corpus.dataset}
+    free = [row for row in rows if not row["in_dataset"]]
+    page = rows[body.offset : body.offset + body.limit]
     return {
         "total": len(rows),
-        "pool": len(pool),
-        # Every filtered id (not just the page) so the composer's
-        # "Select all" can pick the whole filtered set at once.
-        "ids": [row["item"]["id"] for row in rows],
-        "items": [_candidate_card(row, metric) for row in page],
-        "pool_points": [row["xy"] for row in rows if row["xy"]],
+        "members": len(rows) - len(free),
+        "pool": sum(1 for item in pool if item["id"] not in member_ids),
+        # Every filtered id (not just the page) so the composer's "Select
+        # all" can pick the whole filtered set at once — on demand only,
+        # because at library scale it dwarfs the rest of the payload.
+        "ids": [row["id"] for row in free] if body.want_ids else [],
+        "items": [_candidate_card(row, body.metric) for row in page],
+        "pool_points": dataset_compose.sample_points(
+            [row["xy"] for row in free if row["xy"]]
+        ),
         "gap_count": dataset_compose.gap_count(corpus),
         "semantic_available": _semantic_available(),
         "metrics": _metric_choices(),

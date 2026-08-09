@@ -11,11 +11,11 @@ from fastapi import APIRouter, HTTPException
 
 from server.jobs import manager
 from server.routers import clips, crops
+from server.routers import datasets as datasets_router
 from server.runners import generate as generate_runner
 from server.schemas import (
     GenerateBody,
     HiddenBody,
-    RepeatsBody,
     ReplaceCaptionsBody,
     SaveCaptionBody,
     SelectRevisionBody,
@@ -116,6 +116,7 @@ def grid(
     quality_metric: str | None = None,
     search: str = "",
     search_ignore_case: bool = True,
+    sort: str = "default",
 ) -> dict:
     """Return one paged screen of a dataset's media as caption cards."""
     media_filter = storage.flagged_media_ids(
@@ -137,6 +138,12 @@ def grid(
         limit,
         quality_metric_selected=quality_metric,
         media_id_filter=media_filter,
+        sort=datasets_router.GRID_SORTS.get(sort),
+        # Only the caption-score sorts read it: the virtual tags type has no
+        # caption revision to score, so it ranks by the default order.
+        caption_type=(
+            None if caption_type == storage.TAGS_TYPE else caption_type
+        ),
     )
     keys = [item["key"] for item in page]
     captions = storage.read_captions_bulk(dataset_id, keys, caption_type)
@@ -170,6 +177,11 @@ def _card(item, caption_type, captions, reviews, grounding, revisions):
         "key": key,
         "name": item["name"],
         "is_video": item["is_video"],
+        # Source video timing: the ▶ duration badge and its tooltip. Never
+        # shown on a video alias — its ✂ badge already carries the segment's
+        # own length.
+        "duration": item["duration_sec"],
+        "source_fps": item["source_fps"],
         "missing": item["missing"],
         "hidden": item["hidden"],
         "repeats": item["repeats"],
@@ -367,13 +379,6 @@ def select_revision(
     )
     text = storage.select_revision(dataset_id, key, caption_type, selection)
     return {"caption": text}
-
-
-@router.post("/media/{key}/repeats")
-def set_repeats(key: str, dataset_id: int, body: RepeatsBody) -> dict:
-    """Set a media's deploy repeat count within the dataset."""
-    storage.set_media_repeats(dataset_id, key, body.repeats)
-    return {"repeats": storage.media_repeats(dataset_id, key)}
 
 
 @router.post("/media/{key}/hidden")

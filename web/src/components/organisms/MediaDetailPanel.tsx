@@ -18,6 +18,7 @@ import {
   qualityColor,
   watermarkStatus,
 } from "../../design/tokens";
+import { zoomClip } from "../../lib/clipFrames";
 import { useUiStore } from "../../store/uiStore";
 import { Button, Dot, IconButton, Label } from "../atoms";
 import { TagChip } from "../molecules";
@@ -85,7 +86,11 @@ export function MediaDetailPanel({
         <img
           src={data.thumb}
           alt={data.name}
-          onClick={() => openZoom(data.file, data.name, data.is_video)}
+          onClick={() =>
+            // An alias streams its whole source, so the segment travels with
+            // it: the preview is then the alias, trimmed and cropped.
+            openZoom(data.file, data.name, data.is_video, zoomClip(data.clip))
+          }
           style={{ width: "100%", borderRadius: 8, cursor: "zoom-in" }}
         />
         <div style={{ marginTop: 10, fontSize: 12, fontWeight: 600 }}>

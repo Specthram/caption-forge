@@ -17,7 +17,7 @@ import logging
 
 from server.jobs import Progress
 from server.runners.tagger import tag_one
-from src import depth_embeddings, embeddings, image_stats, index_steps
+from src import clips, depth_embeddings, embeddings, image_stats, index_steps
 from src import perceptual_hash, quality, settings, siglip_grounding
 from src import sqlite_store as store
 from src import tagger, thumbnails
@@ -55,6 +55,21 @@ def _geometry_pending(library_id, force: bool) -> dict:
     return {row["id"]: row for row in rows}
 
 
+def _video_timing(path) -> tuple:
+    """Return a video's ``(duration_sec, source_fps)``, or ``(None, None)``.
+
+    Images have no timing, and a container the probe could not read reports
+    zeros — both stored as NULL, which the duration badge treats as "unknown"
+    and the duration sorts rank last.
+    """
+    if not is_video_file(path):
+        return None, None
+    info = clips.probe(path)
+    duration = info.get("duration") or 0.0
+    fps = info.get("fps") or 0.0
+    return (duration or None), (fps or None)
+
+
 def _index_one(row, path, write_thumb: bool, write_geometry: bool, force):
     """Write one media's thumbnail and/or geometry, hashes and statistics."""
     if write_thumb:
@@ -64,7 +79,10 @@ def _index_one(row, path, write_thumb: bool, write_geometry: bool, force):
         width, height = dimensions if dimensions else (None, None)
         phash, dhash = perceptual_hash.compute_hashes(path)
         store.set_media_index(row["id"], width, height, phash, dhash)
-        if not is_video_file(path):
+        if is_video_file(path):
+            duration, source_fps = _video_timing(path)
+            store.set_video_timing(row["id"], duration, source_fps)
+        else:
             store.set_media_stats(row["id"], image_stats.analyze(path))
 
 

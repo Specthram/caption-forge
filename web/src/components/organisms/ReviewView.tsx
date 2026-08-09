@@ -2,7 +2,9 @@
  * The Caption workspace's Review sub-tab: a rules rail and the findings queue.
  *
  * The rail picks the judge model (independent from the captioner), toggles the
- * per-dataset rules and launches a run over All / Selection / Flagged media.
+ * rules of the active *prompt preset* — they describe what that prompt asks
+ * for, so they follow it across datasets — and launches a run over All /
+ * Selection / Flagged media.
  * The queue lists every finding with an inline word diff and per-row accept /
  * reject; the ⚡ wizard triages the pending ones full-screen. Nothing is
  * applied silently — "Accept all safe fixes" only ever touches the
@@ -19,6 +21,7 @@ import {
   useRejectAll,
   useDeleteReviewRule,
   useProfiles,
+  usePrompts,
   useReviewFindings,
   useReviewRules,
   useRunReview,
@@ -44,10 +47,19 @@ export function ReviewView() {
   const selected = useSelectionStore((state) => state.selected);
   const client = useQueryClient();
 
-  const rules = useReviewRules(datasetId);
   const findings = useReviewFindings(datasetId, null, datasetId != null);
   const runReview = useRunReview();
   const profiles = useProfiles();
+  // Rules belong to the prompt preset, so the rail follows the preset the
+  // Caption panel sits on: the one the active profile remembers, else the
+  // first of its family.
+  const active =
+    profiles.data?.profiles.find((p) => p.id === profiles.data.active_id) ??
+    null;
+  const modelType = active?.type ?? "";
+  const prompts = usePrompts(modelType || null);
+  const presetTitle = active?.prompt || prompts.data?.prompts[0]?.title || "";
+  const rules = useReviewRules(modelType, presetTitle);
   const [scope, setScope] = useState("all");
   const [unloadAfter, setUnloadAfter] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -103,6 +115,8 @@ export function ReviewView() {
       {
         dataset_id: datasetId,
         caption_type: captionType,
+        model_type: modelType,
+        preset_title: presetTitle,
         media_ids: mediaIds,
         judge_profile_id: profiles.data?.judge_id ?? null,
         scope,
@@ -119,7 +133,8 @@ export function ReviewView() {
   return (
     <div style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
       <Rail
-        datasetId={datasetId}
+        modelType={modelType}
+        presetTitle={presetTitle}
         rules={rules.data?.rules ?? []}
         scope={scope}
         onScope={setScope}
@@ -152,7 +167,8 @@ interface JobLike {
 }
 
 function Rail({
-  datasetId,
+  modelType,
+  presetTitle,
   rules,
   scope,
   onScope,
@@ -163,7 +179,8 @@ function Rail({
   unloadAfter,
   onUnloadAfter,
 }: {
-  datasetId: number;
+  modelType: string;
+  presetTitle: string;
   rules: ReviewRule[];
   scope: string;
   onScope: (value: string) => void;
@@ -185,9 +202,14 @@ function Rail({
     )?.name ?? "the judge profile";
 
   const add = () => {
-    if (!text.trim()) return;
+    if (!text.trim() || !presetTitle) return;
     createRule.mutate(
-      { dataset_id: datasetId, text: text.trim(), needs_image: needsImage },
+      {
+        model_type: modelType,
+        preset_title: presetTitle,
+        text: text.trim(),
+        needs_image: needsImage,
+      },
       {
         onSuccess: () => {
           setText("");
@@ -221,10 +243,15 @@ function Rail({
       </section>
 
       <section>
-        <SectionLabel>Rules · per dataset</SectionLabel>
+        <SectionLabel>Rules · per prompt preset</SectionLabel>
+        <p style={{ ...hintStyle, marginTop: 0 }}>
+          {presetTitle
+            ? `They follow the “${presetTitle}” preset across every dataset it captions.`
+            : "Pick a prompt preset in the Caption panel to write its rules."}
+        </p>
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {rules.map((rule) => (
-            <RuleCard key={rule.id} rule={rule} datasetId={datasetId} />
+            <RuleCard key={rule.id} rule={rule} />
           ))}
         </div>
         <div style={{ marginTop: 10 }}>
@@ -324,13 +351,7 @@ function Rail({
   );
 }
 
-function RuleCard({
-  rule,
-  datasetId,
-}: {
-  rule: ReviewRule;
-  datasetId: number;
-}) {
+function RuleCard({ rule }: { rule: ReviewRule }) {
   const update = useUpdateReviewRule();
   const remove = useDeleteReviewRule();
   const style = kindStyle(rule.kind);
@@ -340,7 +361,7 @@ function RuleCard({
   const save = () => {
     const text = draft.trim();
     if (text && text !== rule.text) {
-      update.mutate({ id: rule.id, dataset_id: datasetId, text });
+      update.mutate({ id: rule.id, text });
     }
     setEditing(false);
   };
@@ -362,7 +383,6 @@ function RuleCard({
           onChange={(event) =>
             update.mutate({
               id: rule.id,
-              dataset_id: datasetId,
               enabled: event.target.checked,
             })
           }
@@ -393,7 +413,7 @@ function RuleCard({
         {!rule.builtin && (
           <button
             title="Delete rule"
-            onClick={() => remove.mutate({ id: rule.id, dataset_id: datasetId })}
+            onClick={() => remove.mutate({ id: rule.id })}
             style={xButton}
           >
             ✕
@@ -432,6 +452,9 @@ function RuleCard({
             fontSize: 12,
             color: colors.textSecondary,
             lineHeight: 1.4,
+            // A rule is written in a textarea: its line breaks are part of
+            // how it reads, and HTML would otherwise collapse them.
+            whiteSpace: "pre-wrap",
           }}
         >
           {rule.text}

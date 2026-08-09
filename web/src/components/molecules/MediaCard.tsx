@@ -4,7 +4,7 @@ import type { CaptionCard } from "../../api/types";
 import { colors, deployColor, font } from "../../design/tokens";
 import { captionSnippet } from "../../lib/captionSnippet";
 import { Dot } from "../atoms";
-import { QualityBadge, ReviewBadge } from "./index";
+import { DurationBadge, QualityBadge, ReviewBadge } from "./index";
 
 export function MediaCard({
   card,
@@ -73,31 +73,60 @@ export function MediaCard({
           <QualityBadge score={card.quality} />
         </span>
         {card.is_video && (
-          <span
-            title={
-              card.clip
-                ? "Virtual video alias — ffmpeg renders it at deploy"
-                : undefined
-            }
+          // Stacked bottom-left, so an alias badge and a duration badge never
+          // land on top of each other.
+          <div
             style={{
               position: "absolute",
               bottom: 6,
               left: 6,
-              fontSize: card.clip ? 8.5 : 10,
-              fontWeight: card.clip ? 600 : undefined,
-              fontFamily: font.mono,
-              color: card.clip ? colors.onClip : "#fff",
-              background: card.clip
-                ? "rgba(111,168,220,0.92)"
-                : "rgba(0,0,0,0.5)",
-              padding: "1px 5px",
-              borderRadius: 4,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-start",
+              gap: 3,
             }}
           >
-            {card.clip
-              ? `✂ ${card.clip.duration.toFixed(1)}s · ${card.clip.frames}f`
-              : "▶"}
-          </span>
+            {card.clip && (
+              <span
+                title="Virtual video alias — ffmpeg renders it at deploy"
+                style={{
+                  fontSize: 8.5,
+                  fontWeight: 600,
+                  fontFamily: font.mono,
+                  color: colors.onClip,
+                  background: "rgba(111,168,220,0.92)",
+                  padding: "1px 5px",
+                  borderRadius: 4,
+                }}
+              >
+                ✂ {card.clip.duration.toFixed(1)}s · {card.clip.frames}f
+              </span>
+            )}
+            {/* An alias states its own length; the source video's would read
+                as the segment's. A video with no probed duration keeps the
+                bare ▶ marker, so it still reads as a video. */}
+            {!card.clip &&
+              (card.duration ? (
+                <DurationBadge
+                  seconds={card.duration}
+                  sourceFps={card.source_fps}
+                />
+              ) : (
+                <span
+                  title="Video — run Index to read its duration"
+                  style={{
+                    fontSize: 10,
+                    fontFamily: font.mono,
+                    color: "#fff",
+                    background: "rgba(0,0,0,0.5)",
+                    padding: "1px 5px",
+                    borderRadius: 4,
+                  }}
+                >
+                  ▶
+                </span>
+              ))}
+          </div>
         )}
         {locked && (
           <span

@@ -171,13 +171,32 @@ def _crop_identity(parent_media_id: int, rect) -> tuple:
     return crops.crop_sha256(parent["sha256"], rect), width, height
 
 
+def copy_media_tags(conn, source_media_id: int, media_id: int) -> None:
+    """Give a derived media its own copy of another media's tags.
+
+    The rows are *copied*, not shared: a crop frames one part of its parent,
+    so its tag list is edited on its own from then on. ``source`` rides along
+    so a tag pushed by the Libraries bulk action stays marked ``'library'``.
+    Nothing has to undo this — ``media_tag.media_id`` cascades on delete, so
+    the copies go with the crop.
+    """
+    conn.execute(
+        "INSERT OR IGNORE INTO media_tag (media_id, tag_id, source) "
+        "SELECT ?, tag_id, source FROM media_tag WHERE media_id = ?",
+        (media_id, source_media_id),
+    )
+
+
 def create_crop(parent_media_id: int, rect, ratio: str = "free") -> int:
     """Create (or reuse) the crop of ``parent_media_id`` framed by ``rect``.
 
     Two identical rectangles of the same parent are the same crop: the
     synthetic hash collides, and the existing row is returned instead of a
-    duplicate. The pixels are rendered eagerly so the grid that shows the new
-    card does not pay for it while painting.
+    duplicate — with the tags it has been given since, never re-seeded from
+    the parent. A genuinely new crop starts with a *copy* of the parent's
+    tags, its own from then on (see :func:`copy_media_tags`). The pixels are
+    rendered eagerly so the grid that shows the new card does not pay for it
+    while painting.
 
     Parameters
     ----------
@@ -223,6 +242,7 @@ def create_crop(parent_media_id: int, rect, ratio: str = "free") -> int:
                 ),
             )
             media_id = cursor.lastrowid
+            copy_media_tags(conn, parent_media_id, media_id)
     effective_file(media_id)
     return media_id
 
@@ -380,7 +400,8 @@ def delete_crop(media_id: int) -> dict:
     its parent (the parent is not an entry of that dataset), the parent takes
     its place again. Where both were present side by side, only the alias
     goes. A crop's cached PNG is dropped (a clip has none); the parent's own
-    pixels, tags and captions are untouched.
+    pixels, tags and captions are untouched. The alias's *own* tags go with
+    it — ``media_tag.media_id`` cascades on the row delete.
 
     Returns
     -------

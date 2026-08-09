@@ -16,6 +16,8 @@ _SORTS = {
     "quality_asc": store.SORT_QUALITY_ASC,
     "dimension_desc": store.SORT_DIMENSION_DESC,
     "dimension_asc": store.SORT_DIMENSION_ASC,
+    "duration_desc": store.SORT_DURATION_DESC,
+    "duration_asc": store.SORT_DURATION_ASC,
 }
 
 
@@ -90,6 +92,10 @@ def _card(item: dict, tag_rows: list, wm_status=None) -> dict:
         "height": item["height"],
         "favorite": bool(item.get("favorite")),
         "is_video": is_video_file(f"x.{item['file_extension']}"),
+        # Source video timing: the ▶ duration badge and its tooltip. None on
+        # an image, and on a video the Index chain never probed.
+        "duration": item.get("duration_sec"),
+        "source_fps": item.get("source_fps"),
         "wm_status": wm_status,
         "tags": [
             {"name": row["name"], "color": row["color"]}

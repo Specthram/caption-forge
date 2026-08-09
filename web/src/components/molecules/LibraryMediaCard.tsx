@@ -3,7 +3,7 @@
 import type { LibraryCard } from "../../api/types";
 import { colors, font } from "../../design/tokens";
 import { Dot } from "../atoms";
-import { QualityBadge } from "./index";
+import { DurationBadge, QualityBadge } from "./index";
 import { WatermarkBadge } from "./WatermarkBadge";
 
 export function LibraryMediaCard({
@@ -67,26 +67,43 @@ export function LibraryMediaCard({
             <WatermarkBadge status={card.wm_status} />
           </span>
         )}
-        <span
-          onClick={(event) => {
-            event.stopPropagation();
-            onZoom();
-          }}
-          title="Zoom"
+        {/* The zoom chip and the duration badge share one bottom-left row —
+            this grid is dense enough that stacking them would eat the frame. */}
+        <div
           style={{
             position: "absolute",
             bottom: 5,
             left: 6,
-            cursor: "zoom-in",
-            fontSize: 11,
-            color: "#fff",
-            background: "rgba(0,0,0,0.5)",
-            borderRadius: 4,
-            padding: "0 4px",
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
           }}
         >
-          🔍
-        </span>
+          <span
+            onClick={(event) => {
+              event.stopPropagation();
+              onZoom();
+            }}
+            title="Zoom"
+            style={{
+              cursor: "zoom-in",
+              fontSize: 11,
+              color: "#fff",
+              background: "rgba(0,0,0,0.5)",
+              borderRadius: 4,
+              padding: "0 4px",
+            }}
+          >
+            🔍
+          </span>
+          {card.is_video && (
+            <DurationBadge
+              seconds={card.duration}
+              sourceFps={card.source_fps}
+              dense
+            />
+          )}
+        </div>
         {card.width != null && (
           <span
             style={{
