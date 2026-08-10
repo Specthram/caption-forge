@@ -2,9 +2,12 @@
  * Caption tab left panel: the captioner model profile (selector +
  * Load/Unload + status), the prompt preset (filtered by the profile's
  * family) with the seed dice, Generate-all (streamed job, skips locked
- * media) and deploy. Generation params (temperature, thinking, image res,
- * max tokens, n_ctx, video sampling) all live on the profile — edited in
- * its modal.
+ * media), caption scoring and search & replace. Generation params
+ * (temperature, thinking, image res, max tokens, n_ctx, video sampling) all
+ * live on the profile — edited in its modal.
+ *
+ * Deploying is *not* here: the target, the layout, the plan and the .zip all
+ * belong to the Deploy tab, which is the only place that writes folders.
  *
  * A preset carries two prompts, image and video; the tab pair only picks
  * which one is edited, both are sent with every run and the backend applies
@@ -15,10 +18,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useDatasetMediaCounts,
-  useDatasets,
   useDeletePrompt,
-  useDeploy,
-  useDeployStatus,
   useGenerate,
   useGroundingEnabled,
   useLoadProfile,
@@ -30,16 +30,14 @@ import {
   useReplacePreview,
   useSavePrompt,
   useScoreDataset,
-  useUndeploy,
-  useUpdateDataset,
 } from "../../api/hooks";
 import type { JobSnapshot } from "../../api/types";
-import { colors, deployColor, font } from "../../design/tokens";
+import { colors, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
 import { useJobList, useJobsStore } from "../../store/jobsStore";
 import { api } from "../../api/client";
-import { Button, Dot, Label, Spinner } from "../atoms";
+import { Button, Label, Spinner } from "../atoms";
 import { ProfileSelector } from "./ProfileSelector";
 
 /**
@@ -87,17 +85,10 @@ export function CaptionLeftPanel() {
   const loadProfile = useLoadProfile();
   const generate = useGenerate();
   const groundingEnabled = useGroundingEnabled();
-  const deploy = useDeploy();
-  const undeploy = useUndeploy();
   const savePrompt = useSavePrompt();
   const deletePrompt = useDeletePrompt();
   const rememberPrompt = useRememberPrompt();
   const jobs = useJobList();
-  const datasets = useDatasets();
-  const updateDataset = useUpdateDataset();
-  const splitAudio =
-    datasets.data?.datasets.find((d) => d.id === datasetId)
-      ?.deploy_split_audio ?? false;
 
   const data = profiles.data;
   const active = useMemo(
@@ -714,55 +705,6 @@ export function CaptionLeftPanel() {
         </Button>
       </Section>
 
-      <Section title="Deploy">
-        <DeployShortcut datasetId={datasetId} captionType={captionType} />
-        <div style={{ display: "flex", gap: 8 }}>
-          <Button
-            block
-            disabled={datasetId == null || deploy.isPending}
-            onClick={() =>
-              datasetId != null &&
-              deploy.mutate({ dataset_id: datasetId, caption_type: captionType })
-            }
-          >
-            {deploy.isPending ? <Spinner size={12} /> : "⇪ Deploy"}
-          </Button>
-          <Button
-            variant="ghost"
-            block
-            disabled={datasetId == null}
-            onClick={() => datasetId != null && undeploy.mutate(datasetId)}
-          >
-            Undeploy
-          </Button>
-        </div>
-        <label
-          style={checkboxRow}
-          title="Videos with no audio track deploy to a separate <name>_NOAUDIO folder."
-        >
-          <input
-            type="checkbox"
-            checked={splitAudio}
-            disabled={datasetId == null || updateDataset.isPending}
-            onChange={(event) =>
-              datasetId != null &&
-              updateDataset.mutate({
-                id: datasetId,
-                deploy_split_audio: event.target.checked,
-              })
-            }
-          />
-          Split silent videos into _NOAUDIO folder
-        </label>
-        {datasetId != null && (
-          <a
-            href={`/api/deploy/zip?dataset_id=${datasetId}`}
-            style={{ display: "inline-block", marginTop: 10, fontSize: 12 }}
-          >
-            ↓ Download as .zip
-          </a>
-        )}
-      </Section>
       </div>
     </div>
   );
@@ -874,56 +816,3 @@ function Section({
   );
 }
 
-/**
- * Where this dataset stands with its folder, and how big the write is.
- *
- * The estimate is the Balance solver's answer, not a headcount: repeats are
- * what a deploy materialises, so "22 → 37 imgs" is the number that matters
- * — and the gap between the two is worth seeing before pressing Deploy.
- */
-function DeployShortcut({
-  datasetId,
-  captionType,
-}: {
-  datasetId: number | null;
-  captionType: string;
-}) {
-  const status = useDeployStatus(datasetId, captionType);
-  const data = status.data;
-  if (datasetId == null || !data) return null;
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 7,
-        marginBottom: 8,
-        fontSize: 10.5,
-        color: colors.textMuted,
-      }}
-    >
-      <Dot color={deployColor(data.status)} />
-      <span
-        title={data.folder ?? "No deploy folder configured"}
-        style={{
-          flex: 1,
-          minWidth: 0,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          fontFamily: font.mono,
-          fontSize: 10,
-          color: colors.textFaint,
-        }}
-      >
-        {data.folder ?? "no folder"}
-      </span>
-      <span
-        title={`${data.excluded} media left out — the Balance solver's repeats are applied`}
-        style={{ fontFamily: font.mono, color: colors.text }}
-      >
-        {data.media} → {data.files} imgs
-      </span>
-    </div>
-  );
-}

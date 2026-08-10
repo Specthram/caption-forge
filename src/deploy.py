@@ -160,6 +160,26 @@ def dataset_target(dataset_id: int) -> dict | None:
     }
 
 
+def _rootless_target(dataset_id: int) -> dict | None:
+    """Return a dataset's placement rules with no deploy root behind them.
+
+    What :func:`dataset_target` gives minus the paths: enough to lay the very
+    same plan out under a directory the caller picks (the zip's staging dir,
+    see :func:`stage_dataset`), including when no deploy root is configured at
+    all. None when the dataset is gone.
+    """
+    dataset = store.get_dataset(dataset_id)
+    if dataset is None:
+        return None
+    resolved = resolve_target(dataset["deploy_name"] or "", dataset["name"])
+    return {
+        **resolved,
+        "root": None,
+        "layout": _layout(dataset),
+        "parent_dir": None,
+    }
+
+
 def _layout(dataset) -> str:
     """Return a dataset row's repeats layout, defaulting to kohya folders."""
     try:
@@ -559,21 +579,33 @@ def with_captions(dataset_id: int, items: list) -> list:
     ]
 
 
-def wanted_files(dataset_id: int, items: list, layout: str = "") -> dict:
+def wanted_files(
+    dataset_id: int,
+    items: list,
+    layout: str = "",
+    parent_dir: Path | None = None,
+) -> dict:
     """Return ``{path: (item, caption path, caption text)}`` for a sync.
 
     Every file the dataset *should* have on disk, resolved once and reused by
     the writer, the status, the differential plan and the prune — so the four
     can never drift apart. Media the sync skips simply contribute nothing.
+
+    ``parent_dir`` overrides where the ``<n>_<leaf>`` siblings are created —
+    the same plan, written somewhere else than the deploy root (see
+    :func:`stage_dataset`). Everything else about the placement is unchanged,
+    so a staged copy is byte for byte what a sync would have produced.
     """
     target = dataset_target(dataset_id)
+    if target is None and parent_dir is not None:
+        target = _rootless_target(dataset_id)
     if target is None:
         return {}
     items = with_captions(dataset_id, items)
     layout = layout or target["layout"]
     split = deploy_split_audio(dataset_id)
     prefix = store.triggerword_prefix(dataset_id)
-    parent_dir = target["parent_dir"]
+    parent_dir = target["parent_dir"] if parent_dir is None else parent_dir
     wanted: dict = {}
     for item in items:
         if skip_reason(item):
@@ -802,6 +834,25 @@ def deploy_dataset(dataset_id: int, items: list) -> dict:
         "removed": removed,
         "folder": str(target["parent_dir"]),
     }
+
+
+def stage_dataset(dataset_id: int, items: list, dest_dir: Path) -> list:
+    """Write a dataset's deploy plan under ``dest_dir``; return its folders.
+
+    The same files a sync would produce — layout, repeats, resize, rendered
+    clips, trigger-word captions — written somewhere that is *not* the deploy
+    root and pruned by nobody. It is what lets the archive be built from a
+    dataset that was never synced, and with no deploy root configured at all.
+    Returns the folders actually created, in name order.
+    """
+    dest_dir = Path(dest_dir)
+    wanted = wanted_files(dataset_id, items, parent_dir=dest_dir)
+    for image_path, (item, caption_path, text) in wanted.items():
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        _sync_copy(
+            image_path.parent, item, image_path.name, caption_path.name, text
+        )
+    return sorted(path for path in dest_dir.iterdir() if path.is_dir())
 
 
 def _writable_target(dataset_id: int) -> dict:

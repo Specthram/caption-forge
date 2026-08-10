@@ -1353,31 +1353,6 @@ export function useDeployStates(datasetIds: number[]) {
   });
 }
 
-/**
- * One dataset's deploy state, for the Caption sidebar's shortcut row.
- *
- * Carries the live estimate the row reads — how many media go in, how many
- * files come out once the solver's repeats are applied.
- */
-export function useDeployStatus(datasetId: number | null, captionType: string) {
-  return useQuery({
-    queryKey: ["deploy-status", datasetId, captionType],
-    queryFn: () =>
-      api.get<{
-        status: string;
-        folder: string | null;
-        media: number;
-        files: number;
-        excluded: number;
-      }>("/deploy/status", {
-        dataset_id: datasetId,
-        caption_type: captionType,
-      }),
-    enabled: datasetId != null,
-    placeholderData: (prev) => prev,
-  });
-}
-
 /** One dataset's panel: its target, its differential plan and its history. */
 export function useDeployTarget(datasetId: number | null) {
   return useQuery({

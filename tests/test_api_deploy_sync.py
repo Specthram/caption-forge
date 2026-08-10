@@ -5,6 +5,9 @@ database and a throwaway deploy root — what the page shows must be what the
 disk holds, and a dataset must not appear on the list until it is added.
 """
 
+import io
+import zipfile
+
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -214,6 +217,61 @@ class TestOrphanFolders:
         )
         _sync(test_client, scenario["dataset_id"])
         assert test_client.get("/api/deploy/orphans").json()["folders"] == []
+
+
+class TestTheArchive:
+    """The .zip is the plan, deployed or not."""
+
+    def test_zipping_never_needs_a_sync(self, client):
+        """A dataset that was never written still downloads its archive."""
+        test_client, scenario = client
+        names = _zip_names(test_client, scenario["dataset_id"])
+        assert sorted(name.split(".")[-1] for name in names) == ["png", "txt"]
+        # Building the archive must not deploy anything on the way.
+        assert not scenario["root"].exists()
+
+    def test_zipping_works_without_a_deploy_root(self, client, monkeypatch):
+        """No root configured is no obstacle: nothing is written anyway."""
+        test_client, scenario = client
+        monkeypatch.setattr(deploy, "get_deploy_dir", lambda: None)
+        assert len(_zip_names(test_client, scenario["dataset_id"])) == 2
+
+    def test_the_archive_carries_the_current_captions(self, client):
+        """A caption edited after the last sync is the one that is zipped."""
+        test_client, scenario = client
+        dataset_id = scenario["dataset_id"]
+        test_client.post("/api/deploy/add", json={"dataset_id": dataset_id})
+        _sync(test_client, dataset_id)
+        storage.write_caption(
+            dataset_id, str(scenario["media_id"]), "txt", "a dog"
+        )
+        payload = test_client.get(
+            "/api/deploy/zip", params={"dataset_id": dataset_id}
+        )
+        with zipfile.ZipFile(io.BytesIO(payload.content)) as archive:
+            caption = next(
+                name for name in archive.namelist() if name.endswith(".txt")
+            )
+            assert archive.read(caption).decode() == "a dog"
+
+    def test_an_empty_dataset_has_nothing_to_zip(self, client):
+        """Nothing to write is a 400, not an empty archive."""
+        test_client, _ = client
+        empty = store.create_dataset("empty")
+        response = test_client.get(
+            "/api/deploy/zip", params={"dataset_id": empty}
+        )
+        assert response.status_code == 400
+
+
+def _zip_names(test_client, dataset_id: int) -> list:
+    """Return the entry names of a dataset's downloaded archive."""
+    response = test_client.get(
+        "/api/deploy/zip", params={"dataset_id": dataset_id}
+    )
+    assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        return archive.namelist()
 
 
 def _sync(test_client, dataset_id: int) -> dict:

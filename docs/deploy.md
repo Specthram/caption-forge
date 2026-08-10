@@ -85,9 +85,13 @@ Before anything is written, a **plan** spells out exactly what would happen:
 next to the list of what is **excluded and why**:
 
 - the media is hidden (👁 off),
-- it has no caption,
+- it has no caption *in the caption body the sidecars carry* — a dataset
+  captioned only in tags deploys nothing while the body is set to `.txt`,
 - the balancer gave it `×0`,
 - a segment asks for a frame rate above its source.
+
+Excluded media are **not written at all**, so the panel says so above the plan:
+`⚠ 94 media are not deployed`, reason by reason.
 
 Nothing is written until you accept the plan.
 
@@ -104,7 +108,10 @@ also somewhere you put things by hand.
 - **Undeploy** — delete the folders and leave the list; the dataset itself is
   untouched.
 - **Open folder** in the file explorer.
-- **Export as .zip** — every folder the dataset owns rides along.
+- **Export as .zip** — the plan as an archive, every folder riding along under
+  its own name. Syncing first is not required: an up-to-date dataset is zipped
+  straight from its folders, anything else is built on the fly, so the archive
+  always holds the current captions — and a deploy root is not even needed.
 
 ## Videos
 
