@@ -1385,6 +1385,11 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         />
       </Section>
 
+      <ExcludedWarning
+        excluded={data.excluded}
+        captionBody={data.target.caption_type || captionType}
+      />
+
       <Section label={`Next sync — differential · ${data.plan.files} files`}>
         <PlanRow label="Copied in for the first time" value={data.plan.missing} tone="danger" />
         <PlanRow label="Captions rewritten" value={data.plan.stale} tone="warn" />
@@ -1393,7 +1398,7 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
       </Section>
 
       {data.excluded.length > 0 && (
-        <Section label="Excluded from this sync">
+        <Section label="Excluded — these media are not written">
           {data.excluded.map((group) => (
             <div
               key={group.reason}
@@ -1444,7 +1449,8 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
           Open in Explorer
         </Button>
         <a
-          href={`/api/deploy/zip?dataset_id=${datasetId}`}
+          href={`/api/deploy/zip?dataset_id=${datasetId}&caption_type=${captionType}`}
+          title="Download the plan as a .zip — no sync needed, and no deploy root required"
           style={{
             alignSelf: "center",
             fontSize: 11,
@@ -1477,6 +1483,66 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         </Section>
       )}
     </aside>
+  );
+}
+
+/**
+ * What the next sync will leave on the floor, said out loud.
+ *
+ * The detail lives further down in its own section, one line per reason with
+ * the thumbnails — but a dataset can be 94 media short of what the user thinks
+ * they are deploying (no caption in the body the sidecars carry, most often),
+ * and a quiet list below the fold is not where that belongs. This sits right
+ * above the plan, in warning colours, and names the caption body so "no
+ * caption" is actionable rather than puzzling.
+ */
+function ExcludedWarning({
+  excluded,
+  captionBody,
+}: {
+  excluded: DeployTarget["excluded"];
+  captionBody: string;
+}) {
+  const total = excluded.reduce((sum, group) => sum + group.media.length, 0);
+  if (total === 0) return null;
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 3,
+        padding: "7px 9px",
+        borderRadius: radii.control,
+        border: `1px solid ${colors.warn}`,
+        background: colors.input,
+        fontSize: 10.5,
+        lineHeight: 1.5,
+      }}
+    >
+      <span style={{ fontWeight: 600, color: colors.warn }}>
+        ⚠ {total} media {total === 1 ? "is" : "are"} not deployed
+      </span>
+      {excluded.map((group) => (
+        <div
+          key={group.reason}
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 8,
+            color: colors.textMuted,
+          }}
+        >
+          <span>
+            {group.reason === "no_caption"
+              ? `No ${captionBody === "tags" ? "tags" : `.${captionBody}`} caption — write one, or switch the caption body`
+              : SKIP_LABEL[group.reason] ?? group.reason}
+          </span>
+          <span style={{ fontFamily: font.mono, color: colors.text }}>
+            {group.media.length}
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 
