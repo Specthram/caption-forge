@@ -15,6 +15,9 @@ The repeat counts come from the Balance solver as stored on the dataset; a
 sync reads them, it never recomputes them.
 """
 
+import tempfile
+from pathlib import Path
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
@@ -507,25 +510,44 @@ def open_folder(body: DeployBody) -> dict:
 
 
 @router.get("/zip")
-def download_zip(dataset_id: int) -> FileResponse:
-    """Zip the dataset's current deploy folder(s) and stream them back.
+def download_zip(dataset_id: int, caption_type: str = "") -> FileResponse:
+    """Zip what the dataset's deploy plan says, and stream it back.
 
-    Every folder the dataset owns keeps its own name inside the archive, so a
-    kohya layout arrives with its repeat folders intact and a split deploy
-    with its ``_NOAUDIO`` sibling beside them.
+    Deploying is not a prerequisite: an up-to-date deploy is zipped straight
+    from its folders (nothing to rebuild), and anything else — never synced,
+    out of date, or with no deploy root configured at all — is built into a
+    staging directory first, so the archive always holds the plan as it stands
+    right now rather than whatever the last sync left behind.
+
+    Every folder keeps its own name inside the archive, so a kohya layout
+    arrives with its repeat folders intact and a split deploy with its
+    ``_NOAUDIO`` sibling beside them.
     """
+    items = _deploy_items(dataset_id, caption_type)
     folders = deploy_engine.dataset_dirs(dataset_id)
-    if not folders:
-        raise HTTPException(status_code=400, detail="nothing deployed")
-    # A lone folder keeps its files at the archive root (unchanged
-    # behavior); anything else nests each folder under its own name.
+    if folders and deploy_engine.dataset_status(dataset_id, items) == (
+        deploy_engine.GREEN
+    ):
+        return _zip_response(folders)
+    with tempfile.TemporaryDirectory(prefix="cf-zip-") as staging:
+        staged = deploy_engine.stage_dataset(dataset_id, items, Path(staging))
+        if not staged:
+            raise HTTPException(status_code=400, detail="nothing to zip")
+        return _zip_response(staged)
+
+
+def _zip_response(folders: list) -> FileResponse:
+    """Return the archive of ``folders`` as a download response.
+
+    A lone folder keeps its files at the archive root (unchanged behavior);
+    anything else nests each folder under its own name.
+    """
     if len(folders) == 1:
         parts = [(None, folders[0])]
     else:
         parts = [(folder.name, folder) for folder in folders]
-    archive = create_multi_zip_archive(parts)
     return FileResponse(
-        archive,
+        create_multi_zip_archive(parts),
         media_type="application/zip",
         filename="collection.zip",
     )
