@@ -120,6 +120,21 @@ function applyRatio(rect: CropRect, ratio: CropRatio, aspect: number) {
   return next;
 }
 
+/**
+ * The largest box of `ratio` that fits inside a `width x height` stage.
+ *
+ * Sized here rather than left to `aspect-ratio` + `max-width` on purpose: a
+ * CSS box with a definite height keeps that height when the max-width clamps
+ * it, so a wide source in a tall stage is drawn squeezed — which is exactly
+ * what a framing tool must never do. Both bounds have to be applied at once,
+ * and only the measured stage can say which one bites.
+ */
+function fitBox(width: number, height: number, ratio: number) {
+  if (!(width > 0 && height > 0 && ratio > 0)) return { w: 0, h: 0 };
+  const w = Math.min(width, height * ratio);
+  return { w, h: w / ratio };
+}
+
 interface DragState {
   handle: Handle | "move" | "pan";
   sx: number;
@@ -177,7 +192,9 @@ function VideoAliasEditor({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const stageBox = useRef<ResizeObserver | null>(null);
   const drag = useRef<DragState | null>(null);
+  const [stage, setStage] = useState({ w: 0, h: 0 });
 
   const [range, setRange] = useState<ClipRange | null>(null);
   const [win, setWin] = useState<TimelineWindow | null>(null);
@@ -232,6 +249,20 @@ function VideoAliasEditor({
       dur: Math.min(span, Math.max(1, data.duration)),
     });
   }, [data, range, seed]);
+
+  // The stage is what bounds the framing box, and it changes with the window,
+  // so it is measured rather than guessed. Observing the stage — never the box
+  // it sizes — keeps the loop open. A ref callback rather than an effect: the
+  // stage only exists once the source has resolved.
+  const stageRef = useCallback((node: HTMLDivElement | null) => {
+    stageBox.current?.disconnect();
+    if (!node) return;
+    stageBox.current = new ResizeObserver(([entry]) => {
+      const size = entry.contentRect;
+      setStage({ w: size.width, h: size.height });
+    });
+    stageBox.current.observe(node);
+  }, []);
 
   /** Move the playhead, seeking the element and stopping playback. */
   const seek = useCallback(
@@ -594,6 +625,7 @@ function VideoAliasEditor({
 
   const band: React.CSSProperties = { width: "100%", maxWidth: 1240 };
   const previewAspect = box ? box.width / box.height : aspect;
+  const frame = fitBox(stage.w, stage.h, preview ? previewAspect : aspect);
 
   return (
     <div style={scrim}>
@@ -632,6 +664,7 @@ function VideoAliasEditor({
       </header>
 
       <div
+        ref={stageRef}
         style={{
           ...band,
           flex: 1,
@@ -648,11 +681,8 @@ function VideoAliasEditor({
           onClick={preview ? () => setPreview(false) : undefined}
           style={{
             position: "relative",
-            height: "100%",
-            aspectRatio: preview
-              ? `${previewAspect}`
-              : `${data.width} / ${data.height}`,
-            maxWidth: "100%",
+            width: frame.w,
+            height: frame.h,
             borderRadius: 5,
             overflow: "hidden",
             userSelect: "none",
