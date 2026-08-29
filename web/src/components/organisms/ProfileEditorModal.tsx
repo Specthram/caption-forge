@@ -2,7 +2,8 @@
  * Model-profile editor — the modal owning everything a profile bundles:
  * weights file (via the server file browser), format, family (auto/manual),
  * mmproj (auto/manual, GGUF vision only), the generation defaults
- * (temperature, image resolution, max tokens, n_ctx, thinking) and the video
+ * (temperature, top-p, top-k, image resolution, max tokens, n_ctx,
+ * thinking) and the video
  * frame sampling applied to clips (fps, seconds, frame res). The prompt
  * preset is no longer set here — it is auto-remembered from the last one used
  * in the Caption panel. Delete is a two-step arm; Duplicate reopens the copy
@@ -61,6 +62,8 @@ function draftFrom(profile: ModelProfile | null): Draft {
     type: "",
     type_mode: "auto",
     temp: 0.7,
+    top_p: 0.9,
+    top_k: 0,
     n_ctx: 8192,
     mmproj_mode: "auto",
     mmproj: null,
@@ -498,6 +501,26 @@ export function ProfileEditorModal({
                 step={0.05}
                 value={draft.temp}
                 onChange={(temp) => set({ temp })}
+              />
+            </FieldRow>
+            <FieldRow label={`Top-p · ${draft.top_p.toFixed(2)}`}>
+              <Slider
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.top_p}
+                onChange={(top_p) => set({ top_p })}
+              />
+            </FieldRow>
+            <FieldRow
+              label={`Top-k · ${draft.top_k === 0 ? "off" : draft.top_k}`}
+            >
+              <Slider
+                min={0}
+                max={200}
+                step={5}
+                value={draft.top_k}
+                onChange={(top_k) => set({ top_k })}
               />
             </FieldRow>
             <FieldRow label={`Image res. · ${draft.img_res}px`}>

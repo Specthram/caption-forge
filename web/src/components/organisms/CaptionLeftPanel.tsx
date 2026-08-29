@@ -3,7 +3,8 @@
  * Load/Unload + status), the prompt preset (filtered by the profile's
  * family) with the seed dice, Generate-all (streamed job, skips locked
  * media), caption scoring and search & replace. Generation params
- * (temperature, thinking, image res, max tokens, n_ctx, video sampling) all
+ * (temperature, top-p, top-k, thinking, image res, max tokens, n_ctx,
+ * video sampling) all
  * live on the profile — edited in its modal.
  *
  * Deploying is *not* here: the target, the layout, the plan and the .zip all

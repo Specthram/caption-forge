@@ -245,7 +245,14 @@ class TestProfilesApi:
         assert [p["name"] for p in body["profiles"]] == _DEFAULT_HF_NAMES
         assert all(p["source"] == "hf" for p in body["profiles"])
         keys = {f["key"] for f in body["families"]}
-        assert {"qwen3", "qwen3.6", "gemma4", "llava", "text"} <= keys
+        assert {
+            "qwen3",
+            "qwen3.6",
+            "qwen3.8",
+            "gemma4",
+            "llava",
+            "text",
+        } <= keys
 
     def test_detect_hf_route(self, client):
         """The HF detect route guesses family, format and repo-tail name."""
@@ -467,3 +474,34 @@ class TestVideoSampling:
         profile = model_profiles.get_profile(1)
         assert (profile["vid_fps"], profile["vid_secs"]) == (2.0, 6)
         assert profile["vid_res"] == 448
+        assert (profile["top_p"], profile["top_k"]) == (0.9, 0)
+
+
+class TestNucleusSampling:
+    """The per-profile top-p / top-k the backends used to hardcode."""
+
+    def test_defaults_and_clamping(self, tmp_path):
+        """A new profile ships the factory sampling; input is clamped."""
+        profile = model_profiles.create_profile(
+            {"file": "Qwen3-VL-8B-Q8_0.gguf", "dir": str(tmp_path)}
+        )
+        assert (profile["top_p"], profile["top_k"]) == (0.9, 0)
+
+        clamped = model_profiles.update_profile(
+            profile["id"], {"top_p": 5.0, "top_k": -3}
+        )
+        assert clamped["top_p"] == 1.0
+        assert clamped["top_k"] == 0
+
+    def test_survives_a_partial_update(self, tmp_path):
+        """An update touching other fields keeps the stored sampling."""
+        profile = model_profiles.create_profile(
+            {"file": "Qwen3-VL-8B-Q8_0.gguf", "dir": str(tmp_path)}
+        )
+        model_profiles.update_profile(
+            profile["id"], {"top_p": 0.8, "top_k": 40}
+        )
+        renamed = model_profiles.update_profile(
+            profile["id"], {"name": "renamed"}
+        )
+        assert (renamed["top_p"], renamed["top_k"]) == (0.8, 40)

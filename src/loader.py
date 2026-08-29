@@ -94,10 +94,12 @@ if LLAMA_CPP_AVAILABLE:
         "gemma3n": "Gemma3ChatHandler",
         "gemma4": "Gemma4ChatHandler",
         "llava": "Llava16ChatHandler",
-        # Mistral Small 3.2 / Pixtral and Qwen3.6: the generic mtmd handler
-        # reads the model's chat template straight from the GGUF metadata.
+        # Mistral Small 3.2 / Pixtral, Qwen3.6 and Qwen3.8: the generic mtmd
+        # handler reads the model's chat template straight from the GGUF
+        # metadata.
         "mistral3": "GenericMTMDChatHandler",
         "qwen3.6": "GenericMTMDChatHandler",
+        "qwen3.8": "GenericMTMDChatHandler",
     }
     _GGUF_VISION_HANDLERS = {
         fam: getattr(_lcf, name)

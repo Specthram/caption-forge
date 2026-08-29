@@ -2,7 +2,11 @@
 
 Dispatches on the loaded model's format/family (set by :mod:`src.loader`):
 transformers (safetensors), GGUF vision (llama-cpp + mmproj) and GGUF text.
-Reasoning ("thinking") output is stripped unless the caller asks to keep it.
+Reasoning ("thinking") output is stripped unless the caller asks to keep it;
+``think_mode == "off"`` also suppresses it up front — via the chat template
+where the family has an ``enable_thinking`` switch, via a system instruction
+where it has none (GGUF, JoyCaption). Sampling (top-p / top-k) comes from the
+running model profile.
 """
 
 import base64
@@ -21,6 +25,8 @@ from transformers.video_utils import VideoMetadata
 
 from src import loader
 from src.constants import (
+    DEFAULT_TOP_K,
+    DEFAULT_TOP_P,
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_MAX_SECONDS,
     DEFAULT_VIDEO_RESOLUTION,
@@ -90,6 +96,60 @@ _budget_override = None  # pylint: disable=invalid-name
 def _budget(default: int) -> int:
     """Return the active token budget: the per-call override, else default."""
     return _budget_override or default
+
+
+# Per-call sampling override ``(top_p, top_k)``, set by the entry points from
+# the running model profile and reset in their ``finally`` — same
+# single-threaded module-global pattern as ``_budget_override``. None means
+# the factory defaults (what every backend used to hardcode).
+_sampling_override = None  # pylint: disable=invalid-name
+
+
+def _nucleus() -> tuple[float, int]:
+    """Return the active ``(top_p, top_k)``; ``top_k`` 0 = no filtering."""
+    if _sampling_override is None:
+        return DEFAULT_TOP_P, DEFAULT_TOP_K
+    return _sampling_override
+
+
+def _set_sampling(top_p: float | None, top_k: int | None):
+    """Install the per-call sampling override; return the previous one.
+
+    Both ``None`` leaves the installed override alone: a clip captioned frame
+    by frame re-enters :func:`generate_caption` without values of its own and
+    must keep the ones the video call installed.
+    """
+    global _sampling_override  # pylint: disable=global-statement
+    previous = _sampling_override
+    if top_p is None and top_k is None:
+        return previous
+    _sampling_override = (
+        DEFAULT_TOP_P if top_p is None else float(top_p),
+        DEFAULT_TOP_K if top_k is None else int(top_k),
+    )
+    return previous
+
+
+def _restore_sampling(previous) -> None:
+    """Put back the sampling override an entry point replaced."""
+    global _sampling_override  # pylint: disable=global-statement
+    _sampling_override = previous
+
+
+def _hf_sampling() -> dict:
+    """Return the transformers ``generate`` sampling kwargs.
+
+    ``top_k`` 0 becomes None: transformers reads None as "no top-k warper",
+    which is what the paths that hardcoded ``top_k=None`` always did.
+    """
+    top_p, top_k = _nucleus()
+    return {"top_p": top_p, "top_k": top_k or None}
+
+
+def _gguf_sampling() -> dict:
+    """Return the llama-cpp sampling kwargs (``top_k`` 0 = every token)."""
+    top_p, top_k = _nucleus()
+    return {"top_p": top_p, "top_k": top_k}
 
 
 class CaptionError(Exception):
@@ -193,6 +253,25 @@ def _image_to_data_uri(image: Image.Image) -> str:
 # --- transformers backends ---
 
 
+# Backends whose chat template has no ``enable_thinking`` switch — every GGUF
+# (llama-cpp never sees the flag) and JoyCaption's LLaVA template, which
+# silently ignores it. There the only way to stop a model reasoning out loud
+# is to tell it so, which is what ``think_mode == "off"`` now does; whatever
+# still slips through is stripped by :func:`_strip_reasoning` as before.
+NO_REASONING_SYSTEM = (
+    "Answer directly. Do not think out loud, do not explain your reasoning, "
+    "do not write a preamble, a plan or any commentary — output only the "
+    "final answer."
+)
+
+
+def _no_reasoning(think_mode: str) -> list[dict]:
+    """Return the system message suppressing reasoning, or an empty list."""
+    if not _thinking_off(think_mode):
+        return []
+    return [{"role": "system", "content": NO_REASONING_SYSTEM}]
+
+
 def _chat_template_kwargs(think_mode: str) -> dict:
     """Return extra kwargs for ``apply_chat_template``.
 
@@ -212,8 +291,11 @@ def _caption_llava(
     """Caption one image with a Llava (joycaption) transformers model."""
     # seed is part of the shared captioner signature but unused by this path.
     # pylint: disable=unused-argument
+    system = "You are a helpful image captioner."
+    if _thinking_off(think_mode):
+        system = f"{system} {NO_REASONING_SYSTEM}"
     messages = [
-        {"role": "system", "content": "You are a helpful image captioner."},
+        {"role": "system", "content": system},
         {"role": "user", "content": prompt},
     ]
     text_prompt = loader.processor.apply_chat_template(
@@ -235,10 +317,9 @@ def _caption_llava(
         max_new_tokens=_budget(MAX_NEW_TOKENS),
         do_sample=True,
         temperature=temperature,
-        top_p=0.9,
         suppress_tokens=None,
         use_cache=True,
-        top_k=None,
+        **_hf_sampling(),
     )[0][inputs["input_ids"].shape[1] :]
 
     decoded = loader.processor.tokenizer.decode(
@@ -270,6 +351,7 @@ def _run_transformers(
     if temperature > 0.0:
         kwargs["do_sample"] = True
         kwargs["temperature"] = temperature
+        kwargs.update(_hf_sampling())
     if seed != -1 and kwargs["do_sample"]:
         torch.manual_seed(int(seed))
 
@@ -319,6 +401,7 @@ def _run_transformers_text(
     if temperature > 0.0:
         kwargs["do_sample"] = True
         kwargs["temperature"] = temperature
+        kwargs.update(_hf_sampling())
     if seed != -1 and kwargs["do_sample"]:
         torch.manual_seed(int(seed))
 
@@ -342,11 +425,12 @@ def _run_gguf_text_chat(
     :func:`_run_gguf_vision`, with a plain-text message and no image part.
     """
     out = loader.model.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
+        messages=_no_reasoning(think_mode)
+        + [{"role": "user", "content": prompt}],
         max_tokens=_budget(MAX_NEW_TOKENS_GGUF),
         temperature=temperature if temperature > 0.0 else 0.7,
-        top_p=0.9,
         seed=int(seed) if seed != -1 else None,
+        **_gguf_sampling(),
     )
     return _finalize(out["choices"][0]["message"]["content"], think_mode)
 
@@ -398,6 +482,7 @@ def _run_transformers_video(
     if temperature > 0.0:
         kwargs["do_sample"] = True
         kwargs["temperature"] = temperature
+        kwargs.update(_hf_sampling())
     if seed != -1 and kwargs["do_sample"]:
         torch.manual_seed(int(seed))
 
@@ -440,11 +525,12 @@ def _run_gguf_vision(
 ) -> str:
     """Run GGUF vision generation for one user message (image(s) + text)."""
     out = loader.model.create_chat_completion(
-        messages=[{"role": "user", "content": content}],
+        messages=_no_reasoning(think_mode)
+        + [{"role": "user", "content": content}],
         max_tokens=_budget(MAX_NEW_TOKENS_GGUF),
         temperature=temperature if temperature > 0.0 else 0.7,
-        top_p=0.9,
         seed=int(seed) if seed != -1 else None,
+        **_gguf_sampling(),
     )
     return _finalize(out["choices"][0]["message"]["content"], think_mode)
 
@@ -533,7 +619,8 @@ def _caption_gguf_text(
     if hasattr(processor, "apply_chat_template"):
         try:
             text_prompt = processor.apply_chat_template(
-                [{"role": "user", "content": prompt}],
+                _no_reasoning(think_mode)
+                + [{"role": "user", "content": prompt}],
                 tokenize=False,
                 add_generation_prompt=True,
                 **_chat_template_kwargs(think_mode),
@@ -546,8 +633,8 @@ def _caption_gguf_text(
     kwargs = {
         "max_tokens": _budget(MAX_NEW_TOKENS_GGUF),
         "temperature": temperature if temperature > 0.0 else 0.7,
-        "top_p": 0.9,
         "repeat_penalty": 1.1,
+        **_gguf_sampling(),
     }
     if seed != -1:
         kwargs["seed"] = int(seed)
@@ -577,6 +664,7 @@ _TRANSFORMERS_BY_FAMILY = {
     "gemma4": _caption_transformers,
     "mistral3": _caption_transformers,
     "qwen3.6": _caption_transformers,
+    "qwen3.8": _caption_transformers,
 }
 
 
@@ -595,6 +683,8 @@ def generate_caption(
     think_mode: str = "auto",
     max_new_tokens: int | None = None,
     image_size: int | None = None,
+    top_p: float | None = None,
+    top_k: int | None = None,
 ) -> str:
     """Caption a single image and return the caption text.
 
@@ -603,7 +693,9 @@ def generate_caption(
     ``auto``/``off`` strip reasoning, ``show`` keeps it; ``max_new_tokens``
     overrides the budget for this call (``None`` falls back to the loaded model
     type's configured ceiling, e.g. JoyCaption's 512); ``image_size`` caps the
-    longest side for this call (``None`` reads the Settings cap). Raises
+    longest side for this call (``None`` reads the Settings cap);
+    ``top_p``/``top_k`` are the profile's sampling (``None`` keeps whatever a
+    surrounding call installed, else the factory defaults). Raises
     ``CaptionError`` when no captioner matches the loaded model or generation
     fails.
     """
@@ -611,6 +703,7 @@ def generate_caption(
     if max_new_tokens is None and loader.current_model_type:
         max_new_tokens = get_model_max_new_tokens(loader.current_model_type)
     _budget_override = max_new_tokens
+    previous_sampling = _set_sampling(top_p, top_k)
     try:
         image = (
             Image.open(image_source).convert("RGB")
@@ -634,6 +727,7 @@ def generate_caption(
         raise CaptionError(str(exc)) from exc
     finally:
         _budget_override = None
+        _restore_sampling(previous_sampling)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         gc.collect()
@@ -657,6 +751,8 @@ def generate_text(
     seed: int = -1,
     think_mode: str = "off",
     max_new_tokens: int | None = None,
+    top_p: float | None = None,
+    top_k: int | None = None,
 ) -> str:
     """Run the loaded model on a text-only prompt and return its output.
 
@@ -670,6 +766,7 @@ def generate_text(
     if max_new_tokens is None and loader.current_model_type:
         max_new_tokens = get_model_max_new_tokens(loader.current_model_type)
     _budget_override = max_new_tokens
+    previous_sampling = _set_sampling(top_p, top_k)
     try:
         runner = _TEXT_RUNNERS.get(loader.current_format)
         if runner is None:
@@ -683,6 +780,7 @@ def generate_text(
         raise CaptionError(str(exc)) from exc
     finally:
         _budget_override = None
+        _restore_sampling(previous_sampling)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         gc.collect()
@@ -923,6 +1021,8 @@ def generate_captions_for_video(
     segment=None,
     sampling: VideoSampling | None = None,
     task: str = DESCRIBE_TASK,
+    top_p: float | None = None,
+    top_k: int | None = None,
 ) -> str:
     """Caption a video, using native video input where the model supports it.
 
@@ -937,7 +1037,8 @@ def generate_captions_for_video(
     sample the trainer will actually be given.
 
     ``task`` overrides what the preamble asks for; :func:`judge_video` passes
-    the review judge's, everything else captions.
+    the review judge's, everything else captions. ``top_p``/``top_k`` are the
+    profile's sampling, as in :func:`generate_caption`.
 
     Raises
     ------
@@ -948,6 +1049,7 @@ def generate_captions_for_video(
     sampling = sampling or VideoSampling()
     fmt = loader.current_format
     family = loader.current_model_type
+    previous_sampling = _set_sampling(top_p, top_k)
     try:
         if fmt == "transformers" and family in _NATIVE_VIDEO_FAMILIES:
             return _caption_video_native(
@@ -985,6 +1087,7 @@ def generate_captions_for_video(
     except Exception as exc:
         raise CaptionError(str(exc)) from exc
     finally:
+        _restore_sampling(previous_sampling)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         gc.collect()

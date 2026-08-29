@@ -7,9 +7,10 @@ the model family (auto-detected from the filename or repo id via
 :mod:`src.model_registry`, manually overridable), the GGUF vision projector
 (local only: auto-detected next to the weights, manual override), and the
 generation defaults the Caption panel used to hold: temperature, context
-size, thinking mode, max new tokens, image resolution, the video frame
-sampling (``vid_fps``/``vid_secs``/``vid_res`` — what the global "Video
-captioning" settings used to hold) and the prompt preset last used with the
+size, thinking mode, max new tokens, sampling (top-p / top-k), image
+resolution, the video frame sampling (``vid_fps``/``vid_secs``/``vid_res``
+— what the global "Video captioning" settings used to hold) and the prompt
+preset last used with the
 profile (auto-remembered, not a manual default; preset lists stay keyed by
 family).
 
@@ -30,6 +31,8 @@ from src.constants import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_TEMPERATURE,
     DEFAULT_THINK_MODE,
+    DEFAULT_TOP_K,
+    DEFAULT_TOP_P,
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_MAX_SECONDS,
     DEFAULT_VIDEO_RESOLUTION,
@@ -42,6 +45,7 @@ from src.constants import (
 FAMILIES = (
     {"key": "qwen3", "label": "Qwen3-VL", "think": True, "manual": True},
     {"key": "qwen3.6", "label": "Qwen3.6", "think": True, "manual": True},
+    {"key": "qwen3.8", "label": "Qwen3.8", "think": True, "manual": True},
     {"key": "gemma3", "label": "Gemma 3", "think": True, "manual": True},
     {"key": "gemma3n", "label": "Gemma 3n", "think": False, "manual": True},
     {"key": "gemma4", "label": "Gemma 4", "think": True, "manual": True},
@@ -51,10 +55,14 @@ FAMILIES = (
         "think": False,
         "manual": True,
     },
+    # JoyCaption: no ``enable_thinking`` switch in its LLaVA chat template,
+    # but the fine-tunes do ramble a reasoning preamble before the caption,
+    # so the toggle is offered — "off" suppresses it by instruction (see
+    # :data:`src.captioner.NO_REASONING_SYSTEM`) and strips what survives.
     {
         "key": "llava",
         "label": "JoyCaption (LLaVA)",
-        "think": False,
+        "think": True,
         "manual": True,
     },
     {
@@ -90,6 +98,9 @@ _DEFAULT_HF_REPOS = (
 MIN_IMG_RES, MAX_IMG_RES, IMG_RES_STEP = 512, 2048, 128
 _MAX_TOK_BOUNDS = (16, 32768)
 _TEMP_BOUNDS = (0.0, 2.0)
+# Nucleus / top-k sampling bounds. ``top_k`` 0 = no top-k filtering.
+_TOP_P_BOUNDS = (0.0, 1.0)
+_TOP_K_BOUNDS = (0, 200)
 
 # Which profile's weights are resident. Process state: reset on restart,
 # cross-checked against the loader before being reported (a judge swap or a
@@ -228,6 +239,8 @@ def _default_profile() -> dict:
         "type": "",
         "type_mode": "auto",
         "temp": DEFAULT_TEMPERATURE,
+        "top_p": DEFAULT_TOP_P,
+        "top_k": DEFAULT_TOP_K,
         "n_ctx": get_gguf_n_ctx(),
         "mmproj_mode": "auto",
         "mmproj": None,
@@ -272,6 +285,12 @@ def _sanitize(raw: dict, base: dict) -> dict:
         )
     profile["temp"] = _clamp(
         raw.get("temp", profile["temp"]), _TEMP_BOUNDS, base["temp"], float
+    )
+    profile["top_p"] = _clamp(
+        raw.get("top_p", profile["top_p"]), _TOP_P_BOUNDS, base["top_p"], float
+    )
+    profile["top_k"] = _clamp(
+        raw.get("top_k", profile["top_k"]), _TOP_K_BOUNDS, base["top_k"], int
     )
     profile["max_tok"] = _clamp(
         raw.get("max_tok", profile["max_tok"]),
@@ -407,11 +426,12 @@ def _backfill_defaults(store: dict) -> bool:
 
 
 def _backfill_sampling(store: dict) -> bool:
-    """Give every profile the video sampling it predates; return if changed.
+    """Give every profile the sampling fields it predates; if changed.
 
     Profiles written before the frame sampling moved off the global settings
-    carry none of the three fields: without this the editor's sliders read
-    undefined and a video job would have to guess. Returns whether the store
+    carry none of the video fields, and profiles written before top-p/top-k
+    became per-profile carry neither: without this the editor's sliders read
+    undefined and a job would have to guess. Returns whether the store
     changed.
     """
     changed = False
@@ -420,6 +440,8 @@ def _backfill_sampling(store: dict) -> bool:
             ("vid_fps", DEFAULT_VIDEO_FPS),
             ("vid_secs", int(DEFAULT_VIDEO_MAX_SECONDS)),
             ("vid_res", DEFAULT_VIDEO_RESOLUTION),
+            ("top_p", DEFAULT_TOP_P),
+            ("top_k", DEFAULT_TOP_K),
         ):
             if profile.get(key) is None:
                 profile[key] = value

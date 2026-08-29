@@ -161,9 +161,10 @@ def _caption_one(
 ) -> str:
     """Caption one media file (video vs image dispatch).
 
-    Generation params come from the captioner ``profile`` when the job
-    carries one, else from the request's legacy fields. The prompt is routed
-    by media type — the active preset ships both, and a photo gets
+    Generation params — temperature, thinking, token budget, image size and
+    the top-p / top-k sampling — come from the captioner ``profile`` when the
+    job carries one, else from the request's legacy fields. The prompt is
+    routed by media type — the active preset ships both, and a photo gets
     ``prompt`` where a clip gets ``video_prompt`` — and a video's frame
     sampling comes from the profile (the image resolution is image-only).
 
@@ -173,6 +174,8 @@ def _caption_one(
     """
     temperature = profile["temp"] if profile else params.temperature
     think_mode = profile["think"] if profile else params.think_mode
+    top_p = profile.get("top_p") if profile else None
+    top_k = profile.get("top_k") if profile else None
     if is_video_file(path):
         return captioner.generate_captions_for_video(
             path,
@@ -182,6 +185,8 @@ def _caption_one(
             think_mode=think_mode,
             segment=segment,
             sampling=captioner.sampling_from_profile(profile),
+            top_p=top_p,
+            top_k=top_k,
         )
     return captioner.generate_caption(
         path,
@@ -191,6 +196,8 @@ def _caption_one(
         think_mode=think_mode,
         max_new_tokens=profile["max_tok"] if profile else None,
         image_size=profile["img_res"] if profile else None,
+        top_p=top_p,
+        top_k=top_k,
     )
 
 

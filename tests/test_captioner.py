@@ -5,10 +5,18 @@ heavier than the rest of the suite but exercise the output-cleaning logic.
 """
 
 from src.captioner import (
+    DEFAULT_TOP_K,
+    DEFAULT_TOP_P,
     DESCRIBE_TASK,
     JUDGE_TASK,
+    NO_REASONING_SYSTEM,
     VideoSampling,
     _compose_video_prompt,
+    _gguf_sampling,
+    _hf_sampling,
+    _no_reasoning,
+    _restore_sampling,
+    _set_sampling,
     _strip_reasoning,
     _video_timing,
     sampling_from_profile,
@@ -117,3 +125,37 @@ def test_sampling_from_profile_reads_the_profile():
         {"vid_fps": 2.0, "vid_secs": 4.0, "vid_res": 320}
     )
     assert sampling == VideoSampling(fps=2.0, seconds=4.0, resolution=320)
+
+
+def test_no_reasoning_only_for_the_off_mode():
+    """Only ``off`` prepends the suppression system message."""
+    assert _no_reasoning("auto") == []
+    assert _no_reasoning("show") == []
+    assert _no_reasoning("off") == [
+        {"role": "system", "content": NO_REASONING_SYSTEM}
+    ]
+
+
+def test_sampling_defaults_without_an_override():
+    """With no profile installed, the backends see the factory sampling."""
+    assert _hf_sampling() == {"top_p": DEFAULT_TOP_P, "top_k": None}
+    assert _gguf_sampling() == {
+        "top_p": DEFAULT_TOP_P,
+        "top_k": DEFAULT_TOP_K,
+    }
+
+
+def test_sampling_override_is_installed_and_restored():
+    """An entry point installs its values and puts back what it replaced."""
+    previous = _set_sampling(0.8, 40)
+    try:
+        assert _hf_sampling() == {"top_p": 0.8, "top_k": 40}
+        assert _gguf_sampling() == {"top_p": 0.8, "top_k": 40}
+        # A nested call with no values of its own keeps the installed ones
+        # (a clip captioned frame by frame re-enters generate_caption).
+        inner = _set_sampling(None, None)
+        _restore_sampling(inner)
+        assert _gguf_sampling() == {"top_p": 0.8, "top_k": 40}
+    finally:
+        _restore_sampling(previous)
+    assert _gguf_sampling()["top_k"] == DEFAULT_TOP_K

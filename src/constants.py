@@ -86,6 +86,11 @@ DEFAULT_TEMPERATURE = 0.7
 # Token ceiling when a type's config saves no ``max_new_tokens`` (kept at the
 # prior hardcoded budget so existing families are unaffected).
 DEFAULT_MAX_NEW_TOKENS = 2048
+# Nucleus / top-k sampling defaults (kept at the values the backends used to
+# hardcode). ``top_k`` 0 disables top-k filtering, which is what every path
+# did before the profile exposed it.
+DEFAULT_TOP_P = 0.9
+DEFAULT_TOP_K = 0
 
 # Watermark Lab (see src.watermark): tags stripped from a media once its every
 # watermark zone is patched — the editable, persisted factory list.

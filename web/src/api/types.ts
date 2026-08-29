@@ -33,6 +33,10 @@ export interface ModelProfile {
   type: string;
   type_mode: "auto" | "manual";
   temp: number;
+  /** Nucleus sampling: share of the probability mass kept (0–1). */
+  top_p: number;
+  /** Top-k candidates kept per step (0 = no top-k filtering). */
+  top_k: number;
   n_ctx: number;
   mmproj_mode: "auto" | "manual";
   mmproj: string | null;

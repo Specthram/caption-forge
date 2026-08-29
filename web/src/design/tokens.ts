@@ -173,6 +173,7 @@ export function profileTypeColor(key: string): string {
   switch (key) {
     case "qwen3":
     case "qwen3.6":
+    case "qwen3.8":
       return colors.info;
     case "gemma3":
     case "gemma3n":

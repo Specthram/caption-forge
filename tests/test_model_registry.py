@@ -43,6 +43,21 @@ class TestDetectModel:
         """Qwen3-VL still maps to qwen3, never the qwen3.6 rule."""
         assert detect_model("Qwen3-VL-8B-Instruct.gguf")["type"] == "qwen3"
 
+    def test_qwen3_8_maps_to_the_27b_config(self):
+        """A Qwen3.8 weight maps to the qwen3.8 type and its 27B config."""
+        meta = detect_model("Qwen3.8-27B-Q4_K_M.gguf")
+        assert meta["type"] == "qwen3.8"
+        assert meta["format"] == "gguf"
+        assert meta["hf_config"] == "Qwen/Qwen3.8-27B"
+
+    def test_qwen3_8_text_only_moe_is_skipped(self):
+        """The text-only 2.4T-A95B sibling is not a vision model."""
+        assert detect_model("Qwen3.8-2.4T-A95B-Q4_K_M.gguf") is None
+
+    def test_qwen3_8_not_confused_with_qwen3_vl_8b(self):
+        """Qwen3-VL-8B still maps to qwen3, never the qwen3.8 rule."""
+        assert detect_model("Qwen3-VL-8B-Instruct.gguf")["type"] == "qwen3"
+
     def test_gemma3n_takes_precedence_over_gemma3(self):
         """A Gemma 3n file is detected as gemma3n, not gemma3."""
         assert detect_model("gemma-3n-E4B-it.gguf")["type"] == "gemma3n"

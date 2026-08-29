@@ -17,7 +17,7 @@ for gated repositories.
 
 | Job | Models |
 | --- | --- |
-| Captioning | Qwen2.5-VL, Qwen3-VL, Qwen3.6, Gemma 3, Gemma 4, JoyCaption, Mistral Small 3.2… |
+| Captioning | Qwen2.5-VL, Qwen3-VL, Qwen3.6, Qwen3.8, Gemma 3, Gemma 4, JoyCaption, Mistral Small 3.2… |
 | Caption review (judge) | Any of the above, chosen independently from the captioner |
 | Quality scoring | MUSIQ, TOPIQ-NR, LAION-Aes (and Q-Align) |
 | Similarity / diversity | DINOv2 ViT-S |
@@ -47,7 +47,12 @@ select when captioning or reviewing — you never re-enter parameters.
 ### Generation
 
 - **Max new tokens** — the length ceiling of a caption.
-- **Thinking** — for models with a reasoning mode.
+- **Temperature**, **Top-p**, **Top-k** — the sampling. Top-k `0` means no
+  top-k filtering; sampling only applies above temperature `0` (greedy).
+- **Thinking** — `Off` suppresses reasoning, `Auto` strips it from the saved
+  caption, `On` keeps it. Models with a reasoning mode are asked not to think
+  through their chat template; the others (GGUF, JoyCaption) are told so in a
+  system message, and whatever still slips through is stripped.
 - **Context (n_ctx)** — GGUF only, the context window the model is loaded
   with.
 

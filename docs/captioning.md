@@ -25,7 +25,7 @@ you press Save.
 ## Generating with a VLM
 
 Batch generation runs a local vision-language model over the dataset. Models
-known to work include Qwen2.5-VL, Qwen3-VL, Qwen3.6, Gemma 3, Gemma 4,
+known to work include Qwen2.5-VL, Qwen3-VL, Qwen3.6, Qwen3.8, Gemma 3, Gemma 4,
 JoyCaption and Mistral Small 3.2 — see [Models](models.md) for where the
 weights go and how GGUF quantisations are handled.
 

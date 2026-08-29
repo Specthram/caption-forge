@@ -11,7 +11,7 @@ import { create } from "zustand";
 interface CaptionState {
   /**
    * Prompt texts and seed are the only generation params kept here: the
-   * rest (temperature, thinking, image res, max tokens, video sampling)
+   * rest (temperature, sampling, thinking, image res, max tokens, video)
    * live on the model profile (see /api/profiles). Seed "-1" = random each
    * run.
    *

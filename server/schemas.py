@@ -34,6 +34,9 @@ class ProfileBody(BaseModel):
     type: str | None = None
     type_mode: str | None = None
     temp: float | None = None
+    # Sampling: nucleus mass kept, top-k candidates (0 = no top-k filtering).
+    top_p: float | None = None
+    top_k: int | None = None
     n_ctx: int | None = None
     mmproj_mode: str | None = None
     mmproj: str | None = None

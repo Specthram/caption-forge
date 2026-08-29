@@ -13,7 +13,7 @@ import re
 # Pixtral must be allowed through to its rule.
 _SKIP_PATTERNS = re.compile(
     r"(?i)(^clip|t5xxl|flant5|umt5|gner.?t5|ltx|nsfw_wan|modelst5|"
-    r"zimage|josiefied|qwen_3_\d+b|qwen3.*base|^mmproj|chat_template)",
+    r"zimage|josiefied|qwen_3_\d+b|qwen3.*base|a95b|^mmproj|chat_template)",
     re.IGNORECASE,
 )
 
@@ -60,6 +60,17 @@ _VISION_RULES = [
             "35b": "Qwen/Qwen3.6-35B-A3B",
         },
         "hf_config_default": "Qwen/Qwen3.6-27B",
+    },
+    # Qwen3.8 — like Qwen3.6, a unified multimodal model (image / text /
+    # video) with no separate "-VL" repo, so it gets its own rule. Only the
+    # 27B dense release is multimodal; the 2.4T-A95B sibling is text-only and
+    # is dropped by the "a95b" skip pattern above. Its config declares the
+    # qwen3_5 architecture, which AutoModelForImageTextToText resolves
+    # (safetensors); GGUF goes through the generic mtmd handler.
+    {
+        "pattern": re.compile(r"(?i)(qwen.?3\.?8)"),
+        "type": "qwen3.8",
+        "hf_config": "Qwen/Qwen3.8-27B",
     },
     # Mistral Small 3.2 (and Pixtral) — a Mistral3ForConditionalGeneration VLM.
     # GGUF loads via llama-cpp's GenericMTMDChatHandler, which reads Mistral's
