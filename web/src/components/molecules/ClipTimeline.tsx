@@ -27,6 +27,9 @@ const OVERVIEW_H = 20;
 const STRIP_H = 70;
 const THUMBS = 10;
 
+/** Width of a trim handle, in pixels. */
+const HANDLE_W = 9;
+
 /** Shortest window the strip can zoom into, in seconds. */
 const MIN_WINDOW = 0.4;
 
@@ -264,7 +267,15 @@ function Playhead({
   );
 }
 
-/** IN / OUT grab handle of the segment. */
+/**
+ * IN / OUT grab handle of the segment.
+ *
+ * Each handle sits *outside* its bound so it never covers the segment, which
+ * would put it out of reach at either end of the strip — the in point of a
+ * segment starting at 00:00 is exactly the case the editor has to support.
+ * The offsets are therefore clamped to the strip, so a handle pinned to an
+ * edge folds inwards and stays grabbable.
+ */
 function Handle({
   pctLeft,
   edge,
@@ -283,9 +294,11 @@ function Handle({
         position: "absolute",
         top: 0,
         bottom: 0,
-        left: `${pctLeft}%`,
-        marginLeft: edge === "in" ? -9 : 0,
-        width: 9,
+        left:
+          edge === "in"
+            ? `max(0px, calc(${pctLeft}% - ${HANDLE_W}px))`
+            : `min(calc(100% - ${HANDLE_W}px), ${pctLeft}%)`,
+        width: HANDLE_W,
         background: colors.clip,
         color: colors.onClip,
         fontSize: 8,
