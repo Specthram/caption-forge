@@ -425,14 +425,61 @@ def _read_streams(payload: dict) -> dict:
     duration = video.get("duration") or (payload.get("format") or {}).get(
         "duration"
     )
+    width, height = _display_size(video)
     return {
         "duration": _as_float(duration),
         "fps": _ratio(video.get("avg_frame_rate"))
         or _ratio(video.get("r_frame_rate")),
-        "width": int(video.get("width") or 0),
-        "height": int(video.get("height") or 0),
+        "width": width,
+        "height": height,
         "has_audio": has_audio,
     }
+
+
+def _display_size(video: dict) -> tuple:
+    """Return a video stream's on-screen ``(width, height)`` in pixels.
+
+    ffprobe reports the *coded* frame, but what a player — and the editor's
+    ``<video>`` element — shows is that frame once its sample aspect ratio
+    has been applied and its rotation metadata honoured. A phone clip coded
+    ``1920x1080`` with a 90° rotation is displayed ``1080x1920``, and framing
+    a crop against the coded pair would stretch the picture and deploy the
+    wrong resolution. ffmpeg auto-rotates on decode and OpenCV's capture
+    auto-orients, so the whole pipeline already works in display space.
+    """
+    width = int(video.get("width") or 0)
+    height = int(video.get("height") or 0)
+    sar = _pair(video.get("sample_aspect_ratio"))
+    if sar > 0 and width:
+        width = max(1, round(width * sar))
+    if _rotation(video) % 180 == 90:
+        width, height = height, width
+    return width, height
+
+
+def _rotation(video: dict) -> int:
+    """Return a video stream's display rotation in degrees, or ``0``.
+
+    Modern ffprobe exposes it as a ``displaymatrix`` side datum (negative for
+    a clockwise turn); older containers only carry a ``rotate`` tag.
+    """
+    value = (video.get("tags") or {}).get("rotate")
+    for side in video.get("side_data_list") or []:
+        if "rotation" in side:
+            value = side["rotation"]
+            break
+    try:
+        return round(float(value)) % 360
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pair(value) -> float:
+    """Return an ffprobe ``"num:den"`` ratio as a float, or 0.0."""
+    if not value:
+        return 0.0
+    num, _, den = str(value).partition(":")
+    return _ratio(f"{num}/{den}") if den else 0.0
 
 
 def _probe_cv2(source_path) -> dict:

@@ -5,6 +5,9 @@ command. Nothing here spawns a process, so the suite passes on a machine
 without ffmpeg installed.
 """
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from src import clips
@@ -268,3 +271,73 @@ class TestBinaryLookup:
         monkeypatch.setattr(clips.shutil, "which", lambda name: f"/bin/{name}")
 
         assert clips.binary("ffprobe") == "/bin/ffprobe"
+
+
+class TestProbeGeometry:
+    """What a probe calls a source's size."""
+
+    @staticmethod
+    def _probe(monkeypatch, tmp_path, video: dict) -> dict:
+        """Probe a fake source whose ffprobe reports one video stream."""
+        source = tmp_path / "clip.mp4"
+        source.write_text("", encoding="utf-8")
+        stream = {
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "avg_frame_rate": "30/1",
+            "duration": "12.0",
+            **video,
+        }
+        payload = json.dumps({"streams": [stream]})
+        monkeypatch.setattr(clips, "binary", lambda name: f"/bin/{name}")
+        monkeypatch.setattr(
+            clips.subprocess,
+            "run",
+            lambda *a, **k: SimpleNamespace(stdout=payload),
+        )
+        return clips.probe(source)
+
+    def test_a_plain_source_keeps_its_coded_size(self, tmp_path, monkeypatch):
+        """Nothing to correct: the coded frame is what is displayed."""
+        info = self._probe(monkeypatch, tmp_path, {})
+
+        assert (info["width"], info["height"]) == (1920, 1080)
+
+    def test_a_rotated_source_reports_its_displayed_size(
+        self, tmp_path, monkeypatch
+    ):
+        """A phone clip is shown upright, so the editor must frame it so."""
+        info = self._probe(
+            monkeypatch, tmp_path, {"side_data_list": [{"rotation": -90}]}
+        )
+
+        assert (info["width"], info["height"]) == (1080, 1920)
+
+    def test_a_legacy_rotate_tag_is_honoured_too(self, tmp_path, monkeypatch):
+        """Older containers carry the angle as a stream tag."""
+        info = self._probe(monkeypatch, tmp_path, {"tags": {"rotate": "270"}})
+
+        assert (info["width"], info["height"]) == (1080, 1920)
+
+    def test_an_anamorphic_source_is_widened_by_its_sample_ratio(
+        self, tmp_path, monkeypatch
+    ):
+        """Non-square pixels: 720x480 at 4:3 SAR is displayed 960x480."""
+        info = self._probe(
+            monkeypatch,
+            tmp_path,
+            {"width": 720, "height": 480, "sample_aspect_ratio": "4:3"},
+        )
+
+        assert (info["width"], info["height"]) == (960, 480)
+
+    def test_an_unknown_sample_ratio_changes_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        """``0:1`` means "not specified", not "collapse the picture"."""
+        info = self._probe(
+            monkeypatch, tmp_path, {"sample_aspect_ratio": "0:1"}
+        )
+
+        assert (info["width"], info["height"]) == (1920, 1080)
