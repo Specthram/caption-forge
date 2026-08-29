@@ -323,7 +323,11 @@ function VideoAliasEditor({
   );
 
   /**
-   * Set one bound at the playhead, re-snapping the other one.
+   * Set one bound on the playhead's frame, re-snapping the other one.
+   *
+   * The bound being set lands exactly where the playhead is — it is the
+   * opposite one that absorbs the frame rule, otherwise an in point could
+   * only ever be dropped on every `mod`-th frame of the video.
    *
    * Setting a bound *past* the opposite one would collapse the segment to a
    * single frame — technically valid, never what was meant. The segment is
@@ -349,8 +353,8 @@ function VideoAliasEditor({
       }
       setRange(
         edge === "in"
-          ? snapRange(playhead, range.end, fps, mod, "start", duration)
-          : snapRange(range.start, playhead, fps, mod, "end", duration),
+          ? snapRange(playhead, range.end, fps, mod, "end", duration)
+          : snapRange(range.start, playhead, fps, mod, "start", duration),
       );
     },
     [duration, fps, mod, playhead, range],
@@ -990,7 +994,7 @@ function VideoAliasEditor({
           value={range.start}
           fps={fps}
           onCommit={(time) =>
-            setRange(snapRange(time, range.end, fps, mod, "start", duration))
+            setRange(snapRange(time, range.end, fps, mod, "end", duration))
           }
         />
         <TimecodeInput
@@ -998,7 +1002,7 @@ function VideoAliasEditor({
           value={range.end}
           fps={fps}
           onCommit={(time) =>
-            setRange(snapRange(range.start, time, fps, mod, "end", duration))
+            setRange(snapRange(range.start, time, fps, mod, "start", duration))
           }
         />
         <SmallButton label="Set IN · I" onClick={() => setBound("in")} />

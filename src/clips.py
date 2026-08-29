@@ -173,7 +173,9 @@ def snap_range(
 
     One bound is held fixed (``anchor``) and the other is moved to the
     nearest position giving a valid frame count, so dragging a handle, typing
-    a timecode or stepping the frame counter all keep the segment legal.
+    a timecode or stepping the frame counter all keep the segment legal. The
+    held bound is placed on the exact target frame it names: it is the one
+    the user pointed at, and only the free bound may slide.
 
     Parameters
     ----------
@@ -199,6 +201,12 @@ def snap_range(
     fps = normalize_fps(fps)
     limit = _clean_duration(duration)
     begin, finish = _ordered_bounds(start, end, limit)
+    if anchor == "start":
+        finish = _on_grid(finish, fps)
+        if limit is not None:
+            finish = min(finish, limit)
+    else:
+        begin = max(0.0, _on_grid(begin, fps))
     frames = valid_frames(frames_between(begin, finish, fps), mod)
     span = duration_for(frames, fps)
     if anchor == "start":
@@ -214,6 +222,15 @@ def snap_range(
             frames = _fit_frames(limit - begin, fps, mod)
             finish = begin + duration_for(frames, fps)
     return {"start": round(max(0.0, begin), 3), "end": round(finish, 3)}
+
+
+def _on_grid(value: float, fps: float) -> float:
+    """Return ``value`` snapped to the nearest whole target-fps frame.
+
+    Halves go up, matching the front end's ``Math.round`` so the editor and
+    the stored range can never land a frame apart.
+    """
+    return math.floor(value * fps + 0.5) / fps
 
 
 def _fit_frames(span: float, fps: float, mod: int) -> int:

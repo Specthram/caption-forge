@@ -151,9 +151,10 @@ export function ClipTimeline(props: TimelineProps) {
   /**
    * Drag a handle: trim, keeping the *other* bound fixed.
    *
-   * The dragged bound is the one `snapRange` is allowed to move, so the
-   * segment lands on a valid frame count without the handle jumping away
-   * from the cursor.
+   * The dragged bound sits on the frame under the cursor and the *other* one
+   * is what `snapRange` moves to reach a valid frame count — the handle in
+   * hand never jumps, and it can be dropped on any frame rather than on
+   * every `mod`-th one.
    */
   const onHandleDown = (event: React.MouseEvent, edge: "in" | "out") => {
     event.preventDefault();
@@ -162,8 +163,8 @@ export function ClipTimeline(props: TimelineProps) {
       const time = timeAt(clientX);
       const next =
         edge === "in"
-          ? snapRange(time, range.end, fps, mod, "start", duration)
-          : snapRange(range.start, time, fps, mod, "end", duration);
+          ? snapRange(time, range.end, fps, mod, "end", duration)
+          : snapRange(range.start, time, fps, mod, "start", duration);
       onRange(next);
     };
     trim(event.clientX);

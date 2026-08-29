@@ -51,6 +51,20 @@ class TestFrameGrid:
         assert span["end"] == 7.0
         assert clips.frames_between(span["start"], span["end"], 16.0) == 81
 
+    @pytest.mark.parametrize("offset", [0, 1, 2, 3])
+    def test_snap_keeps_the_held_bound_on_its_own_frame(self, offset):
+        """Any frame can be an in point, not only every ``mod``-th one."""
+        start = 2.0 + offset / 16.0
+        span = clips.snap_range(start, start + 5.0, 16.0, 4)
+
+        assert span["start"] == pytest.approx(start, abs=1e-3)
+
+    def test_snap_puts_an_off_grid_bound_on_the_nearest_frame(self):
+        """A bound between two frames is pulled onto the closer one."""
+        span = clips.snap_range(2.13, 7.0, 16.0, 4)
+
+        assert span["start"] == pytest.approx(34 / 16.0, abs=1e-3)
+
     def test_snap_never_spills_past_the_source(self):
         """A segment at the tail shrinks by one step instead of overflowing."""
         span = clips.snap_range(9.0, 10.5, 16.0, 4, duration=10.0)
