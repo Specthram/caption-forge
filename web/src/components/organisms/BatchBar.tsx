@@ -3,10 +3,10 @@
 import { useState } from "react";
 import {
   useAddTag,
-  useDeployMedia,
   useGenerate,
   useProfiles,
   useRemoveFromDataset,
+  useRunReview,
   useTagCategories,
 } from "../../api/hooks";
 import { colors, font } from "../../design/tokens";
@@ -20,11 +20,13 @@ export function BatchBar() {
   const captionType = useUiStore((state) => state.captionType);
   const selected = useSelectionStore((state) => state.selected);
   const clear = useSelectionStore((state) => state.clear);
+  const setCaptionTab = useUiStore((state) => state.setCaptionTab);
+  const setPendingReviewJob = useUiStore((state) => state.setPendingReviewJob);
   const gen = useCaptionStore();
 
   const generate = useGenerate();
   const profiles = useProfiles();
-  const deployMedia = useDeployMedia();
+  const runReview = useRunReview();
   const addTag = useAddTag();
   const removeFromDataset = useRemoveFromDataset();
   const categories = useTagCategories();
@@ -64,6 +66,20 @@ export function BatchBar() {
     }
     setTagInput("");
     setTagOpen(false);
+  };
+
+  const reviewSelected = () => {
+    runReview.mutate(
+      {
+        dataset_id: datasetId,
+        caption_type: captionType,
+        media_ids: ids,
+        judge_profile_id: profiles.data?.judge_id ?? null,
+        scope: "selection",
+      },
+      { onSuccess: (res) => setPendingReviewJob(res.job_id) },
+    );
+    setCaptionTab("review");
   };
 
   const removeSelected = async () => {
@@ -129,15 +145,11 @@ export function BatchBar() {
         <Button onClick={() => setTagOpen(true)}>Add tags…</Button>
       )}
       <Button
-        onClick={() =>
-          deployMedia.mutate({
-            dataset_id: datasetId,
-            keys,
-            caption_type: captionType,
-          })
-        }
+        disabled={runReview.isPending}
+        title="Run a rule-based review on the selected media"
+        onClick={reviewSelected}
       >
-        ⇪ Deploy
+        Review
       </Button>
       <Button variant="danger" onClick={removeSelected}>
         Remove

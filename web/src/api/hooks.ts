@@ -1476,16 +1476,6 @@ export function useOpenDeployFolder() {
   });
 }
 
-export function useDeployMedia() {
-  return useMutation({
-    mutationFn: (vars: {
-      dataset_id: number;
-      keys: string[];
-      caption_type: string;
-    }) => api.post<{ written: number; count: number }>("/deploy/media", vars),
-  });
-}
-
 // -- Prompt / settings mutations --------------------------------------------
 
 export function useSaveGenSettings() {
