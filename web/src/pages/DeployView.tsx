@@ -28,10 +28,12 @@ import {
   useSaveDeploySettings,
   useSaveDeployTarget,
   useSaveDeployTrigger,
+  useSyncFromDestination,
   useUndeploy,
 } from "../api/hooks";
 import type {
   DeployFleet,
+  DeployFromDestination,
   DeployLayout,
   DeploySkip,
   DeployState,
@@ -102,7 +104,7 @@ export function DeployView() {
     [fleet.data],
   );
   const ids = useMemo(() => roll.map((entry) => entry.id), [roll]);
-  const states = useDeployStates(ids);
+  const states = useDeployStates(ids, captionType);
   const saveSettings = useSaveDeploySettings();
   const deployAll = useDeployAll();
   const deploy = useDeploy();
@@ -1191,13 +1193,14 @@ function Orphans() {
 
 /** The selected dataset: how it is written, and what a write would do. */
 function DeployPanel({ datasetId }: { datasetId: number }) {
-  const target = useDeployTarget(datasetId);
+  const captionType = useUiStore((state) => state.captionType);
+  const target = useDeployTarget(datasetId, captionType);
   const save = useSaveDeployTarget();
   const saveTrigger = useSaveDeployTrigger();
   const deploy = useDeploy();
   const undeploy = useUndeploy();
+  const fromDestination = useSyncFromDestination();
   const openFolder = useOpenDeployFolder();
-  const captionType = useUiStore((state) => state.captionType);
   const [path, setPath] = useState("");
   const [trigger, setTrigger] = useState("");
   const data = target.data;
@@ -1233,6 +1236,7 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
   const resolved = resolveTarget(path, data.leaf);
   const layout = data.target.layout;
   const blocked = data.collision != null;
+  const captionBody = data.target.caption_type || captionType;
 
   return (
     <aside style={panel}>
@@ -1434,6 +1438,24 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         </Button>
         <Button
           variant="ghost"
+          disabled={busy || !data.root || blocked || captionBody === "tags"}
+          title={
+            captionBody === "tags"
+              ? "The tags body is the media's tag list — there is no caption to take back."
+              : "Reverse sync: reads the .txt files in the destination folder and takes the ones you edited as the captions' latest version, so the next sync keeps your edits instead of overwriting them."
+          }
+          onClick={() =>
+            fromDestination.mutate({
+              dataset_id: datasetId,
+              caption_type: captionType,
+            })
+          }
+        >
+          {fromDestination.isPending ? <Spinner size={11} /> : "⇩"} Sync
+          captions from destination
+        </Button>
+        <Button
+          variant="ghost"
           disabled={busy}
           onClick={() => undeploy.mutate(datasetId)}
         >
@@ -1463,6 +1485,22 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
         </a>
       </div>
 
+      {fromDestination.data && (
+        <span style={hint}>
+          {fromDestination.data.updated} caption
+          {fromDestination.data.updated === 1 ? "" : "s"} updated from the
+          destination · {fromDestination.data.unchanged} unchanged
+          {fromDestination.data.empty > 0 &&
+            ` · ${fromDestination.data.empty} blanked file(s) ignored`}
+          {remainingLabel(fromDestination.data.remaining)}
+        </span>
+      )}
+      {fromDestination.error && (
+        <span style={{ fontSize: 10.5, color: colors.danger }}>
+          {fromDestination.error.message}
+        </span>
+      )}
+
       {data.runs.length > 0 && (
         <Section label="Recent runs">
           {data.runs.map((run) => (
@@ -1484,6 +1522,22 @@ function DeployPanel({ datasetId }: { datasetId: number }) {
       )}
     </aside>
   );
+}
+
+/**
+ * Why the dataset can still read out of date once its captions were taken
+ * back: files the sync has yet to copy in or prune are not the sidecars'
+ * business, so the reverse sync says so instead of leaving it a mystery.
+ */
+function remainingLabel(remaining: DeployFromDestination["remaining"]) {
+  const parts = [
+    remaining.missing && `${remaining.missing} to copy in`,
+    remaining.stale && `${remaining.stale} caption(s) still differ`,
+    remaining.pruned && `${remaining.pruned} stray file(s) to prune`,
+  ].filter(Boolean);
+  return parts.length
+    ? ` — still out of date: ${parts.join(", ")}. Run Sync to finish.`
+    : "";
 }
 
 /**
