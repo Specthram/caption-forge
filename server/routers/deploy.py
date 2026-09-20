@@ -408,6 +408,43 @@ def deploy_dataset(body: DeployBody, caption_type: str = "") -> dict:
     return {"job_id": job.id}
 
 
+@router.post("/from-destination")
+def sync_from_destination(body: DeployBody, caption_type: str = "") -> dict:
+    """Take the captions edited in the deploy folders back as the latest.
+
+    The reverse of a sync: what was typed in a deployed ``.txt`` becomes the
+    caption's newest version, so the next sync keeps it. Light enough to run
+    inline (a few small reads, a write per edited caption) rather than as a
+    job.
+    """
+    items = _deploy_items(body.dataset_id, caption_type)
+    try:
+        result = deploy_engine.sync_from_destination(
+            body.dataset_id,
+            items,
+            _caption_type(body.dataset_id, caption_type),
+        )
+    except ValueError as cause:
+        raise HTTPException(status_code=400, detail=str(cause)) from cause
+    store.log_deploy_run(
+        body.dataset_id,
+        f"sync from destination — {result['updated']} captions updated",
+        store.STATUS_DONE,
+    )
+    # What a sync would still do: the captions are settled, but a missing
+    # file or a stray one is not the sidecars' business — say so, so a tile
+    # that stays out of date is explained rather than puzzling.
+    plan = deploy_engine.dataset_plan(
+        body.dataset_id, _deploy_items(body.dataset_id, caption_type)
+    )
+    return {
+        **result,
+        "remaining": {
+            name: plan[name] for name in ("missing", "stale", "pruned")
+        },
+    }
+
+
 @router.post("/all")
 def deploy_all(caption_type: str = "") -> dict:
     """Enqueue a sync of every listed dataset that is out of date.

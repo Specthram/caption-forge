@@ -7,7 +7,8 @@ into the folders its target resolves to.
 Two guarantees make it safe to use casually:
 
 - **Sources are never modified.** A synced folder is disposable — delete it
-  and sync again.
+  and sync again. Captions edited in it can be taken back with
+  [**Sync captions from destination**](#actions) first.
 - **Writes are differential.** Only what changed is copied; the rest is left
   untouched, timestamps and all.
 
@@ -105,6 +106,16 @@ also somewhere you put things by hand.
 ## Actions
 
 - **Sync** one dataset, or **sync every dataset that is out of date**.
+- **Sync captions from destination** — the reverse of a sync. Edit a deployed
+  `.txt` by hand (or with another tool) and this takes it back: each sidecar
+  that differs from the database, trigger-word prefix and final newline set
+  aside, is saved as the caption's **latest version** (tagged `deploy` in the
+  [versions](captioning.md) overlay), so the next sync keeps your edit instead
+  of overwriting it. The sidecars are then rewritten to the exact text a sync
+  would write, so the dataset reads as synced again. A dataset frozen on a version builds on that version and
+  stays frozen. With several copies of a media, the most recently edited one
+  wins; a blanked file never wipes a caption. Not available for the `tags`
+  body — there is no caption to take back.
 - **Undeploy** — delete the folders and leave the list; the dataset itself is
   untouched.
 - **Open folder** in the file explorer.

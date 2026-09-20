@@ -21,6 +21,10 @@ is left alone, so a re-sync writes only what changed. Scope: one media
 (:func:`deploy_media` / :func:`undeploy_media`) or the whole dataset
 (:func:`deploy_dataset` / :func:`undeploy_dataset`).
 
+The flow is not one-way: a sidecar edited in the folders can be taken back as
+the caption's latest version (:func:`sync_from_destination`), so the next sync
+keeps the edit instead of overwriting it.
+
 The caption is the dataset's deploy type at its effective revision, trigger-
 word prefix prepended — always written as ``.txt`` whatever the caption
 type's own extension. The repeat counts come from the Balance solver as
@@ -79,6 +83,9 @@ SKIP_MISSING = "missing"
 SKIP_NO_CAPTION = "no_caption"
 SKIP_EXCLUDED = "excluded"
 SKIP_FPS = "fps"
+
+#: The provenance a caption saved from a deployed sidecar is tagged with.
+SOURCE_DEPLOY = "deploy"
 
 # Everything a path segment may not hold, slugified to "-". Windows forbids
 # most of it; the rest is kept out so a folder name a human typed stays one
@@ -834,6 +841,142 @@ def deploy_dataset(dataset_id: int, items: list) -> dict:
         "removed": removed,
         "folder": str(target["parent_dir"]),
     }
+
+
+def sync_from_destination(
+    dataset_id: int, items: list, caption_type: str
+) -> dict:
+    """Take the captions edited in the deploy folders back into the database.
+
+    The reverse of :func:`deploy_dataset`, for a text file touched by hand
+    (or by another tool) after a sync: each media's deployed sidecar is read,
+    its trigger-word prefix and trailing blanks dropped, and when the body
+    differs from the database's it is saved as a **new revision** — the
+    latest version — so the next sync writes it back instead of overwriting
+    it. An unchanged caption costs no revision, and the sidecars are then
+    rewritten to the exact text a sync would write (see :func:`_settle`), so
+    the dataset reads as up to date rather than stale.
+
+    A dataset that follows the caption's head advances the head, exactly like
+    a Save from the caption editor; one pinned on a revision starts a new one
+    on top of it and stays pinned there, or the very next sync would put the
+    old text back. When a media has several copies (repeats in the flat
+    layout, a ``_NOAUDIO`` twin) the most recently edited one wins. An
+    emptied file never wipes a caption.
+
+    Returns ``{updated, unchanged, missing, empty}`` counted in media:
+    ``missing`` has no sidecar on disk, ``empty`` had its file blanked.
+    Raises ``ValueError`` when no root resolves, another dataset writes to
+    the same folders, or ``caption_type`` is the virtual tags body, which has
+    no revision to append to.
+    """
+    if caption_type == storage.TAGS_TYPE:
+        raise ValueError(
+            "The tags body is the media's tag list — edit the tags, not "
+            "the file."
+        )
+    _writable_target(dataset_id)
+    prefix = store.triggerword_prefix(dataset_id)
+    sidecars: dict = {}
+    for item, caption_path, text in wanted_files(dataset_id, items).values():
+        sidecars.setdefault(item["key"], (item, text, []))[2].append(
+            caption_path
+        )
+    result = {"updated": 0, "unchanged": 0, "missing": 0, "empty": 0}
+    for key, (item, wanted, paths) in sidecars.items():
+        found, body = _newest_edit(paths, prefix, item.get("caption") or "")
+        if not found:
+            result["missing"] += 1
+        elif body is None:
+            result["unchanged"] += 1
+            _settle(paths, wanted)
+        elif not body:
+            result["empty"] += 1
+        else:
+            storage.write_caption(
+                dataset_id,
+                str(key),
+                caption_type,
+                body,
+                scope=_edit_scope(dataset_id, key, caption_type),
+                source=SOURCE_DEPLOY,
+                message="edited in the deploy folder",
+            )
+            _settle(paths, f"{prefix}{body}")
+            result["updated"] += 1
+    return result
+
+
+def _settle(paths: list, text: str) -> None:
+    """Rewrite the sidecars that are not byte for byte ``text``.
+
+    What an editor leaves behind — a final newline, a BOM, a trimmed prefix —
+    is not part of the caption, but the sync state compares files exactly, so
+    an edit that was taken back would still read as out of date. Only existing
+    sidecars are touched (a missing one is the next sync's to create), and a
+    file that cannot be written just stays as it is.
+    """
+    for path in paths:
+        if _read_deployed_caption(path) in (None, text):
+            continue
+        try:
+            path.write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _newest_edit(paths: list, prefix: str, current: str) -> tuple:
+    """Return ``(found, body)`` for one media's deployed sidecars.
+
+    ``found`` is whether any sidecar exists; ``body`` the caption text of the
+    most recently modified one that differs from ``current`` (the database's),
+    or None when every copy agrees with it.
+    """
+    found = False
+    edits = []
+    for path in paths:
+        text = _read_deployed_caption(path)
+        if text is None:
+            continue
+        found = True
+        body = _strip_prefix(text, prefix)
+        if body != current.rstrip():
+            edits.append((path.stat().st_mtime, body))
+    return found, max(edits)[1] if edits else None
+
+
+def _strip_prefix(text: str, prefix: str) -> str:
+    """Return a deployed caption's body: BOM, trigger prefix, end blanks off.
+
+    An editor that saves a UTF-8 BOM or a final newline must not turn either
+    into part of the caption.
+    """
+    text = text.lstrip("﻿")
+    if prefix and text.startswith(prefix):
+        text = text[len(prefix) :]
+    return text.rstrip()
+
+
+def _edit_scope(dataset_id: int, key, caption_type: str) -> str:
+    """Return the scope an edited sidecar is saved with for this dataset.
+
+    ``dataset`` (a new revision on the pinned one, still pinned) when the
+    dataset froze a revision, ``type`` (the head moves on) when it follows.
+    """
+    caption = store.get_caption(
+        int(key), store.get_or_create_caption_type(caption_type)
+    )
+    assignment = (
+        None
+        if caption is None
+        else store.get_dataset_caption(dataset_id, caption["id"])
+    )
+    pinned = bool(
+        assignment is not None
+        and assignment["mode"] == "pinned"
+        and assignment["revision_id"]
+    )
+    return "dataset" if pinned else "type"
 
 
 def stage_dataset(dataset_id: int, items: list, dest_dir: Path) -> list:
