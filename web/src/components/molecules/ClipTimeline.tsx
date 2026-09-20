@@ -149,22 +149,42 @@ export function ClipTimeline(props: TimelineProps) {
   };
 
   /**
-   * Drag a handle: trim, keeping the *other* bound fixed.
+   * Drag a handle: trim, keeping the in point where the user put it.
    *
-   * The dragged bound sits on the frame under the cursor and the *other* one
-   * is what `snapRange` moves to reach a valid frame count — the handle in
-   * hand never jumps, and it can be dropped on any frame rather than on
-   * every `mod`-th one.
+   * A segment only holds `mod * n + 1` frames, so one of the two bounds has
+   * to absorb that rule — and it is always the out point, whichever handle is
+   * in hand. Dragging OUT therefore never touches the in frame: it lands on
+   * the valid count nearest the cursor. Dragging IN pins it under the cursor
+   * and re-derives the out point. A start frame chosen deliberately is what
+   * the whole edit hangs on; it may only move when it is the one being
+   * dragged.
    */
   const onHandleDown = (event: React.MouseEvent, edge: "in" | "out") => {
     event.preventDefault();
     event.stopPropagation();
+    const frame = 1 / fps;
     const trim = (clientX: number) => {
+      // Clamped so a handle dragged past its opposite shrinks the segment to
+      // one frame instead of flipping the range inside out.
       const time = timeAt(clientX);
       const next =
         edge === "in"
-          ? snapRange(time, range.end, fps, mod, "end", duration)
-          : snapRange(range.start, time, fps, mod, "start", duration);
+          ? snapRange(
+              Math.min(time, range.end - frame),
+              range.end,
+              fps,
+              mod,
+              "end",
+              duration,
+            )
+          : snapRange(
+              range.start,
+              Math.max(time, range.start + frame),
+              fps,
+              mod,
+              "end",
+              duration,
+            );
       onRange(next);
     };
     trim(event.clientX);

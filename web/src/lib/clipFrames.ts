@@ -68,12 +68,15 @@ export function isWholeSecond(frames: number, fps: number): boolean {
 /**
  * Snap a range onto the valid frame grid, holding one bound fixed.
  *
- * `anchor` names the bound that is allowed to *move*: setting or dragging the
- * IN point passes `"end"` (the out point follows), setting or dragging the
- * OUT point passes `"start"`. The bound the user has hold of is placed on the
- * exact frame asked for and never jumps under the cursor — a segment can only
- * hold `mod * n + 1` frames, so if the held bound were free to slide it could
- * only ever land on every `mod`-th frame.
+ * `anchor` names the bound that is allowed to *move*, and the held one is
+ * placed on the exact frame it was given rather than sliding to the grid — a
+ * segment only holds `mod * n + 1` frames, so a held bound free to slide
+ * could only ever land on every `mod`-th frame.
+ *
+ * The editor always passes `"end"`: the in point is what the user aims at,
+ * and the out point is what absorbs the frame rule, whichever handle is being
+ * dragged. `"start"` holds the tail instead, for a caller that has to keep an
+ * out point exact.
  */
 export function snapRange(
   start: number,

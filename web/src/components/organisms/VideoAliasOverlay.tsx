@@ -323,11 +323,12 @@ function VideoAliasEditor({
   );
 
   /**
-   * Set one bound on the playhead's frame, re-snapping the other one.
+   * Set one bound on the playhead's frame, re-snapping the out point.
    *
-   * The bound being set lands exactly where the playhead is — it is the
-   * opposite one that absorbs the frame rule, otherwise an in point could
-   * only ever be dropped on every `mod`-th frame of the video.
+   * The out point is always the one that absorbs the frame rule: setting IN
+   * pins it exactly under the playhead, and setting OUT leaves the in frame
+   * untouched, landing on the valid count nearest the playhead. An in point
+   * placed on purpose is never allowed to drift.
    *
    * Setting a bound *past* the opposite one would collapse the segment to a
    * single frame — technically valid, never what was meant. The segment is
@@ -354,7 +355,7 @@ function VideoAliasEditor({
       setRange(
         edge === "in"
           ? snapRange(playhead, range.end, fps, mod, "end", duration)
-          : snapRange(range.start, playhead, fps, mod, "start", duration),
+          : snapRange(range.start, playhead, fps, mod, "end", duration),
       );
     },
     [duration, fps, mod, playhead, range],
@@ -994,7 +995,16 @@ function VideoAliasEditor({
           value={range.start}
           fps={fps}
           onCommit={(time) =>
-            setRange(snapRange(time, range.end, fps, mod, "end", duration))
+            setRange(
+              snapRange(
+                Math.min(time, range.end - 1 / fps),
+                range.end,
+                fps,
+                mod,
+                "end",
+                duration,
+              ),
+            )
           }
         />
         <TimecodeInput
@@ -1002,7 +1012,16 @@ function VideoAliasEditor({
           value={range.end}
           fps={fps}
           onCommit={(time) =>
-            setRange(snapRange(range.start, time, fps, mod, "start", duration))
+            setRange(
+              snapRange(
+                range.start,
+                Math.max(time, range.start + 1 / fps),
+                fps,
+                mod,
+                "end",
+                duration,
+              ),
+            )
           }
         />
         <SmallButton label="Set IN · I" onClick={() => setBound("in")} />
