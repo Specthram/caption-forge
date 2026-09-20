@@ -64,6 +64,13 @@ An alias is a captionable sample of its own — the VLM reads frames from
 inside it — and ffmpeg trims, crops and scales it into the deploy folder at
 deploy time (480 short side for Wan, 512 for LTX).
 
+A new alias starts with the latest caption its video shows in that dataset,
+copied as the first revision of its own history (the video's revision tree
+stays with the video). Re-editing the segment keeps the alias's caption.
+Aliases cut before this existed can be backfilled once, app stopped:
+`venv\Scripts\python.exe tools\inherit_clip_captions.py` (backs the database
+up first, never touches an alias that already has a caption).
+
 See [Datasets](datasets.md) for the **Target fps — all videos** bar, which
 puts every video of a dataset on one profile at once instead of setting the
 rate clip by clip.

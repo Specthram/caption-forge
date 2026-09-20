@@ -326,3 +326,83 @@ class TestVideoConfig:
 
         assert clip["fps"] == 24.0
         assert (clip["frames"] - 1) % 8 == 0
+
+
+class TestClipCaptions:
+    """A clip carries its video's latest caption, never its revision tree."""
+
+    @staticmethod
+    def _caption(dataset_id, media_id, type_id, text, scope="type"):
+        """Save one caption revision; return its id."""
+        return store.save_caption(
+            dataset_id, media_id, type_id, text, scope=scope
+        )
+
+    def test_placing_copies_the_latest_caption_as_a_root(self, clip_ref):
+        """The clip starts with the text, in a history of its own."""
+        dataset_id, media_id = clip_ref
+        type_id = store.get_or_create_caption_type("txt")
+        self._caption(dataset_id, media_id, type_id, "old")
+        self._caption(dataset_id, media_id, type_id, "latest")
+        clip_id = store.create_clip(media_id, RANGE)
+
+        store.place_clip(dataset_id, clip_id)
+
+        assert store.read_caption(dataset_id, clip_id, type_id) == "latest"
+        revisions = store.list_revisions(
+            store.get_caption(clip_id, type_id)["id"]
+        )
+        assert len(revisions) == 1
+        assert revisions[0]["parent_revision_id"] is None
+
+    def test_a_pinned_dataset_revision_wins_over_the_head(self, clip_ref):
+        """The copied text is the one the dataset showed on the video."""
+        dataset_id, media_id = clip_ref
+        type_id = store.get_or_create_caption_type("txt")
+        self._caption(dataset_id, media_id, type_id, "head")
+        self._caption(dataset_id, media_id, type_id, "mine", "dataset")
+        clip_id = store.create_clip(media_id, RANGE)
+
+        store.place_clip(dataset_id, clip_id)
+
+        assert store.read_caption(dataset_id, clip_id, type_id) == "mine"
+
+    def test_an_existing_clip_caption_is_kept(self, clip_ref):
+        """Replaying the placement never overwrites the clip's own text."""
+        dataset_id, media_id = clip_ref
+        type_id = store.get_or_create_caption_type("txt")
+        self._caption(dataset_id, media_id, type_id, "video")
+        clip_id = store.create_clip(media_id, RANGE)
+        self._caption(dataset_id, clip_id, type_id, "clip")
+
+        store.place_clip(dataset_id, clip_id)
+
+        assert store.read_caption(dataset_id, clip_id, type_id) == "clip"
+
+    def test_re_editing_keeps_the_caption(self, clip_ref):
+        """A re-trim re-hashes the row but never drops its captions."""
+        dataset_id, media_id = clip_ref
+        type_id = store.get_or_create_caption_type("txt")
+        clip_id = store.create_clip(media_id, RANGE)
+        store.place_clip(dataset_id, clip_id, "beside")
+        self._caption(dataset_id, clip_id, type_id, "clip text")
+
+        store.update_clip(clip_id, {"start": 10.0, "end": 14.0})
+
+        assert store.read_caption(dataset_id, clip_id, type_id) == (
+            "clip text"
+        )
+
+    def test_backfill_fills_only_uncaptioned_clips(self, clip_ref):
+        """Clips placed before the inheritance get the video's text."""
+        dataset_id, media_id = clip_ref
+        type_id = store.get_or_create_caption_type("txt")
+        self._caption(dataset_id, media_id, type_id, "video")
+        bare = store.create_clip(media_id, RANGE)
+        done = store.create_clip(media_id, {"start": 20.0, "end": 24.0})
+        self._caption(dataset_id, done, type_id, "own")
+
+        assert store.inherit_missing_clip_captions() == 1
+        assert store.inherit_missing_clip_captions() == 0
+        assert store.read_caption(dataset_id, bare, type_id) == "video"
+        assert store.read_caption(dataset_id, done, type_id) == "own"

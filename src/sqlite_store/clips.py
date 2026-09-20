@@ -29,6 +29,7 @@ from src.sqlite_store.base import (
     _query_all,
     _query_one,
 )
+from src.sqlite_store.captions import inherit_captions
 from src.sqlite_store.crops import (
     _dataset_ids,
     delete_crop,
@@ -402,11 +403,16 @@ def place_clip(dataset_id: int, clip_id: int, mode: str = "replace") -> dict:
     """Add a clip to a dataset, replacing its source video or beside it.
 
     Same semantics as :func:`src.sqlite_store.crops.place_crop`, which does
-    the work: an alias is an alias whatever it frames.
+    the work: an alias is an alias whatever it frames. A clip without a
+    caption inherits the latest one its video shows in that dataset (see
+    :func:`src.sqlite_store.captions.inherit_captions`) — text only, never
+    the video's revision tree.
     """
-    if get_clip(clip_id) is None:
+    clip = get_clip(clip_id)
+    if clip is None:
         raise ValueError(f"media #{clip_id} is not a video alias")
     result = place_crop(dataset_id, clip_id, mode)
+    inherit_captions(clip_id, clip["parent_media_id"], dataset_id)
     return {"clip_id": clip_id, "replaced": result["replaced"]}
 
 
