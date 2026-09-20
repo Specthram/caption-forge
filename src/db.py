@@ -290,6 +290,13 @@ CREATE TABLE IF NOT EXISTS caption_revision (
         REFERENCES caption_revision (id),
     content TEXT NOT NULL DEFAULT '',
     message TEXT,
+    -- Where the text came from (see src.caption_versions.SOURCES):
+    -- 'manual' | 'vlm' | 'review' | 'replace' | 'branch' | 'deploy'. NULL on
+    -- the revisions written before the column existed.
+    source TEXT,
+    -- Free-text name the versions overlay gives a revision ("gold master",
+    -- "booru short"); also seeded from a branch/bulk label.
+    alias TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -1055,6 +1062,13 @@ def ensure_database(db_path=None):
                 "WHERE duration_sec IS NOT NULL"
             )
             _ensure_column(conn, "media_tag", "source", "source TEXT")
+            # Caption revisions gained a provenance tag and a free-text
+            # alias with the versions overlay (see src.caption_versions).
+            for column, definition in (
+                ("source", "source TEXT"),
+                ("alias", "alias TEXT"),
+            ):
+                _ensure_column(conn, "caption_revision", column, definition)
             # Subfolder mapping columns on the library table (see
             # src.folder_rules): back-filled for databases created before it.
             for column, definition in (

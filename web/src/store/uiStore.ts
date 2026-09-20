@@ -237,6 +237,11 @@ interface UiState {
   composerHoverZoom: boolean;
   reviewWizard: ReviewWizardState;
   captionEditor: CaptionEditorState;
+  /**
+   * The "Versions" overlay: open, and which media of the caption grid page
+   * its tree starts on (null = the first card).
+   */
+  captionVersions: { open: boolean; focusKey: string | null };
   /** A single-media review job id awaiting completion (auto-opens wizard). */
   pendingReviewJob: string | null;
   /** The Media view's focused card — set from outside when a report
@@ -275,6 +280,8 @@ interface UiState {
   setReviewWizard: (partial: Partial<ReviewWizardState>) => void;
   openCaptionEditor: (key: string) => void;
   closeCaptionEditor: () => void;
+  openCaptionVersions: (key: string | null) => void;
+  closeCaptionVersions: () => void;
   setPendingReviewJob: (jobId: string | null) => void;
   setReviewFilter: (filter: string) => void;
   setQualityMetric: (metric: string) => void;
@@ -447,6 +454,7 @@ export const useUiStore = create<UiState>()(
       composerHoverZoom: false,
       reviewWizard: { open: false, index: 0 },
       captionEditor: { open: false, key: null },
+      captionVersions: { open: false, focusKey: null },
       pendingReviewJob: null,
 
       tagBalanceView: { sel: null, page: 1 },
@@ -493,6 +501,10 @@ export const useUiStore = create<UiState>()(
       openCaptionEditor: (key) => set({ captionEditor: { open: true, key } }),
       closeCaptionEditor: () =>
         set({ captionEditor: { open: false, key: null } }),
+      openCaptionVersions: (focusKey) =>
+        set({ captionVersions: { open: true, focusKey } }),
+      closeCaptionVersions: () =>
+        set({ captionVersions: { open: false, focusKey: null } }),
       setPendingReviewJob: (pendingReviewJob) => set({ pendingReviewJob }),
       setReviewFilter: (reviewFilter) => set({ reviewFilter, page: 1 }),
       setQualityMetric: (qualityMetric) => set({ qualityMetric }),

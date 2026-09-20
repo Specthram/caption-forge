@@ -101,6 +101,40 @@ class SelectRevisionBody(BaseModel):
     revision_id: int | None = None  # None follows the head
 
 
+class VersionHeadBody(BaseModel):
+    """Body naming the revision a caption's shared head moves to."""
+
+    revision_id: int
+
+
+class VersionPinBody(BaseModel):
+    """Body pinning a dataset on a revision (None follows the head)."""
+
+    revision_id: int | None = None
+
+
+class VersionBranchBody(BaseModel):
+    """Body starting a sub-tree at a revision, under an optional name."""
+
+    revision_id: int
+    label: str = ""
+
+
+class VersionAliasBody(BaseModel):
+    """Body naming a revision (an empty alias clears the name)."""
+
+    revision_id: int
+    alias: str = ""
+
+
+class VersionBulkBody(BaseModel):
+    """Body applying one version operation to a checked selection."""
+
+    action: str  # see src.caption_versions.BULK_ACTIONS
+    keys: list[str]
+    label: str = ""  # the sub-tree name, for "branch"
+
+
 class HiddenBody(BaseModel):
     """Body for hiding/unhiding a media within a dataset."""
 

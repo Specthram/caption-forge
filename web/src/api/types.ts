@@ -496,6 +496,20 @@ export interface DeployOrphans {
   folders: { path: string; name: string; files: number; bytes: number }[];
 }
 
+/** What taking the deployed sidecars back did, counted in media. */
+export interface DeployFromDestination {
+  /** Captions saved as a new latest version. */
+  updated: number;
+  /** Sidecars that already say what the database does. */
+  unchanged: number;
+  /** Media with no sidecar on disk (never synced, or deleted). */
+  missing: number;
+  /** Sidecars blanked by hand — left alone, a caption is never wiped. */
+  empty: number;
+  /** What a sync would still do once the captions are taken back. */
+  remaining: { missing: number; stale: number; pruned: number };
+}
+
 /** Why a media is not written out (see `src.deploy.skip_reason`). */
 export type DeploySkip =
   | "hidden"
@@ -574,6 +588,65 @@ export interface TagChipData {
   name: string;
   category: string;
   color: string;
+}
+
+/**
+ * One row of the versions overlay's media list: how deep the media's
+ * history is and what this dataset currently shows of it. `state` drives the
+ * row's dot — "none" (nothing captioned yet), "follow", "pinned" or "branch"
+ * (frozen on a sub-tree node).
+ */
+export interface VersionRow {
+  key: string;
+  versions: number;
+  state: "none" | "follow" | "pinned" | "branch";
+  pinned: boolean;
+  head_label: string;
+  effective_label: string;
+  /** The shown version has a parent — "roll back one version" can run. */
+  can_rollback: boolean;
+  /** How many of its revisions no head and no dataset points at. */
+  prunable: number;
+}
+
+/** A dataset freezing one revision, shown as a pin chip on its card. */
+export interface VersionPin {
+  id: number;
+  name: string;
+}
+
+/**
+ * One node of a media's version tree. `label` numbers the trunk (r1, r2, ...)
+ * and names sub-trees after their parent (r2·a); `parent_label` is null
+ * when the parent was pruned away.
+ */
+export interface VersionNode {
+  id: number;
+  label: string;
+  depth: number;
+  parent_label: string | null;
+  alias: string;
+  source: string;
+  message: string;
+  created_at: string;
+  text: string;
+  is_head: boolean;
+  is_effective: boolean;
+  pins: VersionPin[];
+  prunable: boolean;
+  scores: Record<string, number | null>;
+}
+
+/** One media's whole version tree, newest node first. */
+export interface VersionTree {
+  key: string;
+  versions: number;
+  head_id: number | null;
+  head_text: string;
+  effective_id: number | null;
+  effective_label: string;
+  pinned: boolean;
+  nodes: VersionNode[];
 }
 
 export interface RevisionOption {

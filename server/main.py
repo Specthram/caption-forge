@@ -46,6 +46,7 @@ from server.routers import (
     system,
     tagger,
     tags,
+    versions,
     watermarks,
 )
 from src import config as cf_config
@@ -107,6 +108,7 @@ for router in (
     settings.router,
     system.router,
     jobs.router,
+    versions.router,
     watermarks.router,
 ):
     app.include_router(router)

@@ -22,6 +22,31 @@ change is reversible. **Settings → Captions → Auto-save caption edits**
 decides whether a revision is written after a short typing pause or only when
 you press Save.
 
+### The versions screen
+
+**⑂ Versions** (grid toolbar, or the ⑂ button above the caption box)
+opens a full-screen view of that history, for the current dataset and caption
+type. The left column lists the media of the page with what each one shows;
+the centre draws its tree — the trunk numbered `r1`, `r2`, …, sub-trees
+indented under the version they branch from, each card carrying where the text
+came from (VLM, review fix, search & replace, hand edit), its message and its
+caption scores.
+
+Picking a version offers four moves:
+
+- **Use as head** — every dataset that follows the head switches to it.
+- **Pin** — freeze *this* dataset here; the head can move on without it.
+- **Branch** — start a sub-tree from that version, pinned for this dataset
+  only, so one dataset can carry its own phrasing of a shared media.
+- **Delete** — refused for the head and for anything a dataset pins;
+  otherwise the children reattach to the deleted version's parent.
+
+Any version can be given an **alias** ("gold master", "booru short") to find it
+again later. Check two media or more and the centre becomes a bulk panel:
+follow head, pin at the current version, roll back one version, branch the
+whole selection under one label, or delete the superseded versions of those
+captions.
+
 ## Generating with a VLM
 
 Batch generation runs a local vision-language model over the dataset. Models

@@ -61,6 +61,17 @@ def _ensure_profile_loaded(profile_id, progress: Progress):
     return profile
 
 
+def _revision_message(profile) -> str:
+    """Return the revision message a batch-generated caption carries.
+
+    Names the captioner the text came out of, so the versions overlay can
+    tell two generations apart ("batch · qwen3-vl-8b") without storing
+    the whole request.
+    """
+    name = (profile or {}).get("name") or "vlm"
+    return f"batch · {name}"
+
+
 def generate_body(params):
     """Return a job body captioning every requested media in a dataset.
 
@@ -99,7 +110,14 @@ def generate_body(params):
             if path:
                 segment = store.clip_spec(int(key))
                 text = _caption_one(path, params, seed, profile, segment)
-                storage.write_caption(dataset_ref, key, caption_type, text)
+                storage.write_caption(
+                    dataset_ref,
+                    key,
+                    caption_type,
+                    text,
+                    source="vlm",
+                    message=_revision_message(profile),
+                )
                 if params.review_after:
                     storage.run_integrity_review(
                         dataset_ref, key, caption_type

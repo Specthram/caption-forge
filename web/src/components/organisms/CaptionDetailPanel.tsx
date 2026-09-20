@@ -13,9 +13,8 @@ import {
   useRemoveTag,
   useRunReview,
   useSaveCaption,
-  useSelectRevision,
 } from "../../api/hooks";
-import { colors, deployColor, font } from "../../design/tokens";
+import { colors, deployColor, font, radii } from "../../design/tokens";
 import { zoomClip } from "../../lib/clipFrames";
 import { useUiStore } from "../../store/uiStore";
 import { useCaptionStore } from "../../store/captionStore";
@@ -49,7 +48,6 @@ export function CaptionDetailPanel() {
     qualityMetric,
   );
   const saveCaption = useSaveCaption();
-  const selectRevision = useSelectRevision();
   const addTag = useAddTag();
   const removeTag = useRemoveTag();
   const integrity = useIntegrityReview();
@@ -58,6 +56,9 @@ export function CaptionDetailPanel() {
   const setCaptionTab = useUiStore((state) => state.setCaptionTab);
   const setPendingReviewJob = useUiStore((state) => state.setPendingReviewJob);
   const openCaptionEditor = useUiStore((state) => state.openCaptionEditor);
+  const openCaptionVersions = useUiStore(
+    (state) => state.openCaptionVersions,
+  );
   const groundingEnabled = useGroundingEnabled();
   const autosaveEnabled = useAutosaveEnabled();
   const locked = useCaptionStore((state) => state.locked);
@@ -282,34 +283,31 @@ export function CaptionDetailPanel() {
               </IconButton>
             </div>
             {data.revisions.length > 0 && (
-              <select
-                value={String(data.revision_value ?? "follow")}
-                onChange={(event) =>
-                  selectRevision.mutate({
-                    ...target,
-                    revision_id:
-                      event.target.value === "follow"
-                        ? null
-                        : Number(event.target.value),
-                  })
-                }
+              <button
+                type="button"
+                title="Pick, branch or delete a version of this caption"
+                onClick={() => openCaptionVersions(data.key)}
                 style={{
                   width: "100%",
                   marginBottom: 8,
                   padding: "5px 8px",
-                  borderRadius: 6,
+                  borderRadius: radii.control,
                   border: `1px solid ${colors.borderControl}`,
                   background: colors.input,
-                  color: colors.text,
-                  fontSize: 12,
+                  color: colors.mixed,
+                  fontFamily: font.mono,
+                  fontSize: 10.5,
+                  cursor: "pointer",
+                  textAlign: "left",
                 }}
               >
-                {data.revisions.map((rev) => (
-                  <option key={String(rev.value)} value={String(rev.value)}>
-                    {rev.label}
-                  </option>
-                ))}
-              </select>
+                {/* The leading option is "follow the head", not a version. */}
+                ⑂ r{Math.max(0, data.revisions.length - 1)} · versions
+                {data.revision_value !== "follow" &&
+                data.revision_value != null
+                  ? " · pinned"
+                  : ""}
+              </button>
             )}
             <HighlightedTextarea
               textareaRef={editorRef}

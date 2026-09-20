@@ -11,6 +11,7 @@ import { CaptionCenterGrid } from "../components/organisms/CaptionCenterGrid";
 import { CaptionDetailPanel } from "../components/organisms/CaptionDetailPanel";
 import { CaptionLeftPanel } from "../components/organisms/CaptionLeftPanel";
 import { CaptionEditorOverlay } from "../components/organisms/CaptionEditorOverlay";
+import { CaptionVersionsOverlay } from "../components/organisms/CaptionVersionsOverlay";
 import { ReviewView } from "../components/organisms/ReviewView";
 import { ReviewWizard } from "../components/organisms/ReviewWizard";
 
@@ -43,6 +44,7 @@ export function CaptionView() {
       </div>
       <ReviewWizard />
       <CaptionEditorOverlay />
+      <CaptionVersionsOverlay />
       <ReviewJobWatcher />
     </div>
   );
