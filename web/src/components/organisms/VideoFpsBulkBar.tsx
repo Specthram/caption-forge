@@ -1,5 +1,5 @@
 /**
- * "Target fps — all videos": the Caption grid's bulk training-profile bar.
+ * "Target fps — all videos": the Datasets media tab's bulk profile bar.
  *
  * Setting the target framerate video by video is tedious when every clip in a
  * dataset trains the same model, so this writes one profile — Wan (16 fps),
@@ -8,7 +8,9 @@
  * the same rule: existing aliases keep the fps they were cut at until they
  * are re-edited.
  *
- * Rendered only when the dataset holds at least one video.
+ * It sits with the dataset's composition, not with captioning: the framerate
+ * is a property of how the set deploys, and the Caption tab is about what the
+ * VLM writes. Rendered only when the dataset holds at least one video.
  */
 
 import { useEffect, useState } from "react";
