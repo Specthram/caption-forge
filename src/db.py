@@ -677,6 +677,16 @@ CREATE INDEX IF NOT EXISTS idx_watermark_zone_media
 -- reached through several files must map to a single media row.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sha256_live
     ON media (sha256) WHERE deleted_at IS NULL;
+
+-- The grids' default order (newest first): without it every page sorts the
+-- whole library before keeping its 60 rows.
+CREATE INDEX IF NOT EXISTS idx_media_created
+    ON media (created_at DESC, id DESC);
+
+-- Resolving a media's file on disk, the most frequent lookup of the app;
+-- UNIQUE(path) does not help it.
+CREATE INDEX IF NOT EXISTS idx_media_file_media
+    ON media_file (media_id);
 """
 
 
