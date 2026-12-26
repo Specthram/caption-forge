@@ -49,6 +49,7 @@ from server.routers import (
     versions,
     watermarks,
 )
+from server.security import LocalOnlyMiddleware
 from src import config as cf_config
 from src import db
 from src import settings as cf_settings
@@ -86,6 +87,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last, so it runs first: a foreign page never reaches a route.
+app.add_middleware(LocalOnlyMiddleware)
 
 for router in (
     models.router,
@@ -122,6 +125,20 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+def _bundle_file(full_path: str) -> Path | None:
+    """Return the file of the built bundle a URL names, or None.
+
+    The path comes from the URL, so ``..`` segments and absolute paths would
+    otherwise reach any file of the disk. The check is purely lexical and
+    runs before any disk access: merely probing a ``//host/share`` path
+    would already open a network connection on Windows.
+    """
+    candidate = Path(os.path.normpath(WEB_DIST / full_path))
+    if not candidate.is_relative_to(WEB_DIST) or not candidate.is_file():
+        return None
+    return candidate
+
+
 def _mount_frontend() -> None:
     """Serve the built React bundle with SPA fallback, if present.
 
@@ -139,10 +156,8 @@ def _mount_frontend() -> None:
     @app.get("/{full_path:path}")
     def spa(full_path: str) -> FileResponse:
         """Return a built asset when it exists, else the SPA index."""
-        candidate = WEB_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(str(candidate))
-        return FileResponse(str(WEB_DIST / "index.html"))
+        asset = _bundle_file(full_path)
+        return FileResponse(str(asset or WEB_DIST / "index.html"))
 
 
 _mount_frontend()
