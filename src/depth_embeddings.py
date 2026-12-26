@@ -22,6 +22,8 @@ import threading
 
 import numpy as np
 
+from src import embed_batches
+
 # The identifier stored in ``media_embedding.model_id`` — bump alongside
 # ``_HF_REPO`` or ``_GRID`` if either ever changes, so stale signatures are
 # never compared against new ones.
@@ -38,6 +40,9 @@ _GRID = 16
 
 # The vector length the reduction produces (its flattened grid).
 VECTOR_DIM = _GRID * _GRID
+
+# Images per GPU batch. Larger ones only cost VRAM: preprocessing is the limit.
+BATCH_SIZE = 8
 
 _lock = threading.Lock()
 _model = None  # pylint: disable=invalid-name
@@ -152,3 +157,33 @@ def embed_image(source_path) -> np.ndarray:
     with torch.no_grad():
         depth = _model(**inputs).predicted_depth[0]
     return _reduce(depth.float().cpu().numpy())
+
+
+def embed_images(paths, batch_size=None):
+    """Embed many images in GPU batches, same vectors as :func:`embed_image`.
+
+    The model input follows the image's aspect ratio, so only images of the
+    same input size share a batch. Loads the model on first use. Returns the
+    generator of :func:`src.embed_batches.embed_in_batches`: lists of
+    :class:`~src.embed_batches.Embedded`, an unreadable image carrying its
+    error. ``batch_size`` defaults to :data:`BATCH_SIZE` on a GPU.
+    """
+    load_model()
+    import torch  # pylint: disable=import-outside-toplevel
+
+    model, processor = _model, _processor
+
+    def prepare(path):
+        rgb = embed_batches.load_rgb(path)
+        return processor(images=rgb, return_tensors="pt")["pixel_values"][0]
+
+    def forward(pixels):
+        batch = torch.stack(pixels).to(model.device)
+        with torch.no_grad():
+            depths = model(pixel_values=batch).predicted_depth
+        return [_reduce(depth) for depth in depths.float().cpu().numpy()]
+
+    size = embed_batches.resolve_batch_size(
+        batch_size, BATCH_SIZE, model.device
+    )
+    return embed_batches.embed_in_batches(paths, prepare, forward, size)

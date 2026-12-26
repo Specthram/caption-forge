@@ -18,6 +18,8 @@ import threading
 
 import numpy as np
 
+from src import embed_batches
+
 # The identifier stored in ``media_embedding.model_id`` — bump alongside
 # ``_HF_REPO`` if the model ever changes, so stale vectors are never
 # compared against new ones.
@@ -28,6 +30,9 @@ _HF_REPO = "facebook/dinov2-small"
 
 # The vector length DINOv2-small produces (its hidden size).
 VECTOR_DIM = 384
+
+# Images per GPU batch. Larger ones only cost VRAM: preprocessing is the limit.
+BATCH_SIZE = 32
 
 _lock = threading.Lock()
 _model = None  # pylint: disable=invalid-name
@@ -108,3 +113,35 @@ def embed_image(source_path) -> np.ndarray:
     if norm > 0.0:
         vector = vector / norm
     return vector.astype(np.float32)
+
+
+def embed_images(paths, batch_size=None):
+    """Embed many images in GPU batches, same vectors as :func:`embed_image`.
+
+    Loads the model on first use. Returns the generator of
+    :func:`src.embed_batches.embed_in_batches`: lists of
+    :class:`~src.embed_batches.Embedded`, an unreadable image carrying its
+    error. ``batch_size`` defaults to :data:`BATCH_SIZE` on a GPU.
+    """
+    load_model()
+    import torch  # pylint: disable=import-outside-toplevel
+
+    model, processor = _model, _processor
+
+    def prepare(path):
+        rgb = embed_batches.load_rgb(path)
+        return processor(images=rgb, return_tensors="pt")["pixel_values"][0]
+
+    def forward(pixels):
+        batch = torch.stack(pixels).to(model.device)
+        with torch.no_grad():
+            pooled = model(pixel_values=batch).pooler_output
+        vectors = pooled.float().cpu().numpy()
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms[norms == 0.0] = 1.0
+        return (vectors / norms).astype(np.float32)
+
+    size = embed_batches.resolve_batch_size(
+        batch_size, BATCH_SIZE, model.device
+    )
+    return embed_batches.embed_in_batches(paths, prepare, forward, size)

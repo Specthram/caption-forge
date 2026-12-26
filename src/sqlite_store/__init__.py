@@ -143,6 +143,7 @@ from src.sqlite_store.captions import (
     purge_unlinked_captions,
 )
 
+from src.sqlite_store.embedding_batches import upsert_media_embeddings
 from src.sqlite_store.media import (
     get_or_create_media,
     add_media_file,
@@ -708,6 +709,7 @@ __all__ = [
     "upsert_caption_grounding",
     "upsert_caption_score",
     "upsert_media_embedding",
+    "upsert_media_embeddings",
     "upsert_media_quality",
     "upsert_media_tag_score",
     "upsert_review",
