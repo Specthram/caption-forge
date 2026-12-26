@@ -62,6 +62,7 @@ def _store_db(monkeypatch):
     monkeypatch.setattr(db, "get_db_path", lambda: uri)
     db.ensure_database()
     yield uri
+    db.close_idle_connections()
     keeper.close()
 
 

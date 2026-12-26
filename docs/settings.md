@@ -79,6 +79,8 @@ and **character tag confidence ≥**. See [Tags](tags.md#auto-tagger-settings).
 
 Size and contents of the SQLite database, with **Back up now** and a restore
 from a previous backup. Everything the app knows lives in this one file.
+While the app runs, use this backup rather than copying the file yourself: the
+latest changes may still sit in the `-wal` file next to it.
 
 ### Runtime
 

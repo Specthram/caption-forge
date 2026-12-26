@@ -1,9 +1,9 @@
 """Shared low-level helpers for the sqlite_store package.
 
 The per-call connection helpers every domain module builds on
-(each opens its own short-lived connection — the safe pattern
-under Gradio's worker threads) and the ``SORT_*`` keys accepted
-by the library media listings.
+(each borrows a connection for the time of one call — the safe
+pattern under worker threads, see :mod:`src.db_pool`) and the
+``SORT_*`` keys accepted by the library media listings.
 """
 
 from contextlib import closing

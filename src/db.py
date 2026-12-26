@@ -19,6 +19,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from src import db_pool
 from src.constants import DB_PATH, DEFAULT_TAG_CATEGORIES, STORAGE_DIR
 
 # Stored in the ``schema_version`` table. Pinned at 1 pre-deployment (schema
@@ -707,13 +708,47 @@ def connect(db_path=None) -> sqlite3.Connection:
     connections are the safe pattern under worker threads). ``db_path`` is a
     file or SQLite ``file:`` URI (tests pass in-memory URIs), default
     :func:`get_db_path`. Rows are ``sqlite3.Row``.
+
+    Without ``db_path`` the connection is a reused one, and closing it hands
+    it back (see :mod:`src.db_pool`).
     """
-    target = db_path if db_path is not None else get_db_path()
-    conn = sqlite3.connect(str(target), uri=_is_uri(target))
+    if db_path is None:
+        return _POOL.acquire(get_db_path())
+    return _open(db_path)
+
+
+def _open(target) -> db_pool.PooledConnection:
+    """Open a new configured connection to a file or SQLite URI."""
+    # The pool lends a connection to one thread at a time, but not always
+    # to the thread that opened it.
+    conn = sqlite3.connect(
+        str(target),
+        uri=_is_uri(target),
+        check_same_thread=False,
+        factory=db_pool.PooledConnection,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+_POOL = db_pool.ConnectionPool(_open)
+
+
+def close_idle_connections() -> None:
+    """Close the connections kept open for reuse (none is in use)."""
+    _POOL.close_idle()
+
+
+def exclusive_access(timeout: float = 10.0):
+    """Return a context in which the app holds no connection to its database.
+
+    For an operation on the file itself. Callers of :func:`connect` wait for
+    its end; ``TimeoutError`` is raised when one of them does not finish
+    within ``timeout`` seconds.
+    """
+    return _POOL.paused(timeout)
 
 
 def checkpoint_wal(db_path=None) -> None:

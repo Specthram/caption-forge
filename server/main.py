@@ -72,6 +72,7 @@ async def lifespan(_app: FastAPI):
     await manager.start()
     yield
     await manager.stop()
+    db.close_idle_connections()
 
 
 app = FastAPI(title="Caption Forge API", version="2.0", lifespan=lifespan)
