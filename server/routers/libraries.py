@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 
+from server import thumbs
 from server.jobs import manager
 from server.runners import library as runner
 from server.schemas import (
@@ -234,7 +235,10 @@ def library_media(
     page = store.media_in_library_page(
         library_id, offset, limit, quality_metric_selected=quality_metric
     )
-    return {"total": total, "items": [_card(item) for item in page]}
+    return {
+        "total": total,
+        "items": thumbs.stamp([_card(item) for item in page]),
+    }
 
 
 def _step_counts(library_id, cached: set, metrics) -> dict:
@@ -364,6 +368,19 @@ def bulk_tags(body: BulkTagsBody) -> dict:
         body.library_id, body.remove_tag_ids
     )
     return {"added": added, "removed": removed}
+
+
+@router.get("/{library_id}/tag-rules")
+def list_tag_rules(library_id: int) -> dict:
+    """Return the tags the library manages (read-only everywhere else)."""
+    return {"tags": [dict(r) for r in store.library_tag_rules(library_id)]}
+
+
+@router.delete("/{library_id}/tag-rules/{tag_id}")
+def release_tag_rule(library_id: int, tag_id: int) -> dict:
+    """Make a managed tag editable per media again; media keep theirs."""
+    store.release_library_tag(library_id, tag_id)
+    return {"ok": True}
 
 
 def _active_lookalike_groups(similarity: int):

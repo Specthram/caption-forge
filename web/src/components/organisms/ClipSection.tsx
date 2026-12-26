@@ -21,9 +21,10 @@ import {
 } from "../../api/hooks";
 import type { ClipInfo, ClipMode, VideoClip } from "../../api/types";
 import { colors, font } from "../../design/tokens";
-import { shortTime, timecode } from "../../lib/clipFrames";
+import { ruleLabel, shortTime, timecode } from "../../lib/clipFrames";
 import { useUiStore } from "../../store/uiStore";
 import { Label } from "../atoms";
+import { FrameRuleInput } from "../molecules/FrameRuleInput";
 
 const MODES: { key: ClipMode; label: string }[] = [
   { key: "wan", label: "Wan" },
@@ -206,6 +207,11 @@ export function ClipSection({
                     setConfig.mutate({
                       media_id: sourceId,
                       mode: option.key,
+                      // Custom starts from the rule in force, not from
+                      // "any count", so a preset is not dropped by a click.
+                      ...(option.key === "custom"
+                        ? { mod: config.mod, base: config.base }
+                        : {}),
                     })
                   }
                   style={{
@@ -236,7 +242,7 @@ export function ClipSection({
             }}
           >
             src {source.data?.fps || "?"} fps → target {config.fps} fps ·{" "}
-            {config.mod}n+1 ·{" "}
+            {ruleLabel(config)} ·{" "}
             <span
               style={{
                 color:
@@ -254,6 +260,32 @@ export function ClipSection({
                   : "resample ≈"}
             </span>
           </div>
+          {config.mode === "custom" && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                marginTop: 6,
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: font.mono,
+                  fontSize: 9.5,
+                  color: colors.textFaint,
+                }}
+              >
+                frames
+              </span>
+              <FrameRuleInput
+                rule={{ mod: config.mod, base: config.base }}
+                onCommit={(next) =>
+                  setConfig.mutate({ media_id: sourceId, ...next })
+                }
+              />
+            </div>
+          )}
         </div>
       )}
 

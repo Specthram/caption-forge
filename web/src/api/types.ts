@@ -33,9 +33,15 @@ export interface ModelProfile {
   type: string;
   type_mode: "auto" | "manual";
   temp: number;
+  /** Nucleus sampling: share of the probability mass kept (0–1). */
+  top_p: number;
+  /** Top-k candidates kept per step (0 = no top-k filtering). */
+  top_k: number;
   n_ctx: number;
   mmproj_mode: "auto" | "manual";
   mmproj: string | null;
+  /** Safetensors only: may run the Python files shipped with its repo. */
+  trust_remote_code?: boolean;
   think: string;
   max_tok: number;
   img_res: number;
@@ -230,7 +236,9 @@ export interface VideoClip extends ClipInfo {
 /** A profile's frame rule and deploy resolution (mirrors src.clips). */
 export interface ClipProfile {
   fps: number;
+  /** The frame rule: valid counts are `mod * n + base`. */
   mod: number;
+  base: number;
   short_side: number;
   frames: number;
 }
@@ -241,6 +249,7 @@ export interface VideoConfig {
   mode: ClipMode;
   fps: number;
   mod: number;
+  base: number;
   short_side: number;
   frames: number;
 }
@@ -253,6 +262,9 @@ export interface DatasetVideoConfig {
   mode: ClipMode | "mixed";
   /** The shared target fps, or null when they diverge. */
   fps: number | null;
+  /** The shared frame rule (`mod * n + base`), or null when they diverge. */
+  mod: number | null;
+  base: number | null;
 }
 
 /**
@@ -492,6 +504,20 @@ export interface DeployOrphans {
   folders: { path: string; name: string; files: number; bytes: number }[];
 }
 
+/** What taking the deployed sidecars back did, counted in media. */
+export interface DeployFromDestination {
+  /** Captions saved as a new latest version. */
+  updated: number;
+  /** Sidecars that already say what the database does. */
+  unchanged: number;
+  /** Media with no sidecar on disk (never synced, or deleted). */
+  missing: number;
+  /** Sidecars blanked by hand — left alone, a caption is never wiped. */
+  empty: number;
+  /** What a sync would still do once the captions are taken back. */
+  remaining: { missing: number; stale: number; pruned: number };
+}
+
 /** Why a media is not written out (see `src.deploy.skip_reason`). */
 export type DeploySkip =
   | "hidden"
@@ -570,6 +596,75 @@ export interface TagChipData {
   name: string;
   category: string;
   color: string;
+  /** Added by a library's bulk tags: read-only outside Libraries. */
+  locked: boolean;
+}
+
+/** A tag a library added to / removed from all its media. */
+export interface LibraryTagRule {
+  id: number;
+  name: string;
+  color: string;
+  mode: "add" | "remove";
+}
+
+/**
+ * One row of the versions overlay's media list: how deep the media's
+ * history is and what this dataset currently shows of it. `state` drives the
+ * row's dot — "none" (nothing captioned yet), "follow", "pinned" or "branch"
+ * (frozen on a sub-tree node).
+ */
+export interface VersionRow {
+  key: string;
+  versions: number;
+  state: "none" | "follow" | "pinned" | "branch";
+  pinned: boolean;
+  head_label: string;
+  effective_label: string;
+  /** The shown version has a parent — "roll back one version" can run. */
+  can_rollback: boolean;
+  /** How many of its revisions no head and no dataset points at. */
+  prunable: number;
+}
+
+/** A dataset freezing one revision, shown as a pin chip on its card. */
+export interface VersionPin {
+  id: number;
+  name: string;
+}
+
+/**
+ * One node of a media's version tree. `label` numbers the trunk (r1, r2, ...)
+ * and names sub-trees after their parent (r2·a); `parent_label` is null
+ * when the parent was pruned away.
+ */
+export interface VersionNode {
+  id: number;
+  label: string;
+  depth: number;
+  parent_label: string | null;
+  alias: string;
+  source: string;
+  message: string;
+  created_at: string;
+  text: string;
+  is_head: boolean;
+  is_effective: boolean;
+  pins: VersionPin[];
+  prunable: boolean;
+  scores: Record<string, number | null>;
+}
+
+/** One media's whole version tree, newest node first. */
+export interface VersionTree {
+  key: string;
+  versions: number;
+  head_id: number | null;
+  head_text: string;
+  effective_id: number | null;
+  effective_label: string;
+  pinned: boolean;
+  nodes: VersionNode[];
 }
 
 export interface RevisionOption {
@@ -617,6 +712,8 @@ export interface MediaDetail {
   revisions: RevisionOption[];
   revision_value: number | string | null;
   tags: TagChipData[];
+  /** Tags a library removed: they cannot be added to this media. */
+  blocked_tag_ids: number[];
   meta: MediaMeta;
   quality: number | null;
   quality_metric: string | null;
@@ -872,8 +969,10 @@ export interface MediaFullDetail {
   tags: {
     category: string;
     color: string;
-    tags: { id: number; name: string }[];
+    tags: { id: number; name: string; locked: boolean }[];
   }[];
+  /** Tags a library removed: they cannot be added to this media. */
+  blocked_tag_ids: number[];
   /** Reference-free "Tags Score" lines (tags scored as one joined text). */
   tag_score: CaptionScoreLine[];
   captions: { type: string; preview: string }[];
@@ -1134,7 +1233,7 @@ export interface AutobuildMapPoint {
   id: number;
   name: string;
   xy: [number, number] | null;
-  role: "pick" | "candidate" | "seed";
+  role: "pick" | "seed";
   cluster: number | null;
 }
 
@@ -1152,7 +1251,10 @@ export interface AutobuildStudioPreview {
   map: {
     width: number;
     height: number;
+    /** The picks and the seeds. */
     points: AutobuildMapPoint[];
+    /** Every other media of the pool, as parallel columns. */
+    candidates: { ids: number[]; x: number[]; y: number[] };
     zones: AutobuildZone[];
   };
   /**

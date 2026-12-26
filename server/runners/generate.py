@@ -61,6 +61,17 @@ def _ensure_profile_loaded(profile_id, progress: Progress):
     return profile
 
 
+def _revision_message(profile) -> str:
+    """Return the revision message a batch-generated caption carries.
+
+    Names the captioner the text came out of, so the versions overlay can
+    tell two generations apart ("batch · qwen3-vl-8b") without storing
+    the whole request.
+    """
+    name = (profile or {}).get("name") or "vlm"
+    return f"batch · {name}"
+
+
 def generate_body(params):
     """Return a job body captioning every requested media in a dataset.
 
@@ -99,7 +110,14 @@ def generate_body(params):
             if path:
                 segment = store.clip_spec(int(key))
                 text = _caption_one(path, params, seed, profile, segment)
-                storage.write_caption(dataset_ref, key, caption_type, text)
+                storage.write_caption(
+                    dataset_ref,
+                    key,
+                    caption_type,
+                    text,
+                    source="vlm",
+                    message=_revision_message(profile),
+                )
                 if params.review_after:
                     storage.run_integrity_review(
                         dataset_ref, key, caption_type
@@ -161,9 +179,10 @@ def _caption_one(
 ) -> str:
     """Caption one media file (video vs image dispatch).
 
-    Generation params come from the captioner ``profile`` when the job
-    carries one, else from the request's legacy fields. The prompt is routed
-    by media type — the active preset ships both, and a photo gets
+    Generation params — temperature, thinking, token budget, image size and
+    the top-p / top-k sampling — come from the captioner ``profile`` when the
+    job carries one, else from the request's legacy fields. The prompt is
+    routed by media type — the active preset ships both, and a photo gets
     ``prompt`` where a clip gets ``video_prompt`` — and a video's frame
     sampling comes from the profile (the image resolution is image-only).
 
@@ -173,6 +192,8 @@ def _caption_one(
     """
     temperature = profile["temp"] if profile else params.temperature
     think_mode = profile["think"] if profile else params.think_mode
+    top_p = profile.get("top_p") if profile else None
+    top_k = profile.get("top_k") if profile else None
     if is_video_file(path):
         return captioner.generate_captions_for_video(
             path,
@@ -182,6 +203,8 @@ def _caption_one(
             think_mode=think_mode,
             segment=segment,
             sampling=captioner.sampling_from_profile(profile),
+            top_p=top_p,
+            top_k=top_k,
         )
     return captioner.generate_caption(
         path,
@@ -191,6 +214,8 @@ def _caption_one(
         think_mode=think_mode,
         max_new_tokens=profile["max_tok"] if profile else None,
         image_size=profile["img_res"] if profile else None,
+        top_p=top_p,
+        top_k=top_k,
     )
 
 

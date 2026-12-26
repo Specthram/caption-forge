@@ -35,6 +35,8 @@ import threading
 
 import numpy as np
 
+from src import embed_batches
+
 # The tag pre-prompt of the Media grounding mode: a bare booru tag is a
 # poor caption, so each one is injected into a fixed sentence before it is
 # scored. No LLM is involved on that path.
@@ -109,6 +111,9 @@ MODEL_SIZES = {
 
 DEFAULT_SIZE = "so400m"
 DEFAULT_RESOLUTION = 512
+
+# Images per GPU batch when embedding a library.
+BATCH_SIZE = 16
 
 _lock = threading.Lock()
 _model = None  # pylint: disable=invalid-name
@@ -369,6 +374,36 @@ def embed_image(source_path):
     """
     pooled, _dense = _encode_image(source_path)
     return pooled[0].numpy().astype("float32")
+
+
+def embed_images(paths, batch_size=None):
+    """Embed many images in GPU batches, same vectors as :func:`embed_image`.
+
+    Model must already be loaded (:func:`load_model`). Returns the generator
+    of :func:`src.embed_batches.embed_in_batches`: lists of
+    :class:`~src.embed_batches.Embedded`, an unreadable image carrying its
+    error. ``batch_size`` defaults to :data:`BATCH_SIZE` on a GPU.
+    """
+    import torch  # pylint: disable=import-outside-toplevel
+
+    model, processor = _model, _processor
+
+    def prepare(path):
+        rgb = embed_batches.load_rgb(path)
+        return processor(images=rgb, return_tensors="pt")["pixel_values"][0]
+
+    def forward(pixels):
+        batch = torch.stack(pixels).to(model.device, dtype=model.dtype)
+        with torch.no_grad():
+            pooled = model.vision_model(pixel_values=batch).pooler_output
+        pooled = pooled.float().cpu()
+        pooled = pooled / pooled.norm(p=2, dim=-1, keepdim=True)
+        return pooled.numpy()
+
+    size = embed_batches.resolve_batch_size(
+        batch_size, BATCH_SIZE, model.device
+    )
+    return embed_batches.embed_in_batches(paths, prepare, forward, size)
 
 
 def embed_text(text: str):

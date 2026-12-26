@@ -40,12 +40,6 @@ DEFAULT_SIMILARITY = 88
 # keeping the quadratic scan's footprint flat whatever N is.
 _BLOCK = 1024
 
-# Population-count lookup for a single byte, used to popcount a uint64 array
-# by viewing it as 8 bytes and summing their set-bit counts.
-_POPCOUNT_TABLE = np.array(
-    [bin(value).count("1") for value in range(256)], dtype=np.uint8
-)
-
 
 @dataclass(frozen=True)
 class LookalikeMedia:  # pylint: disable=too-many-instance-attributes
@@ -156,13 +150,9 @@ def hamming_matrix(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     """Return the pairwise Hamming distances between two uint64 vectors.
 
     ``left`` (length ``a``) against ``right`` (length ``b``) gives an
-    ``a x b`` matrix of bit-difference counts, via XOR then a byte-wise
-    popcount (each uint64 viewed as 8 bytes summed through
-    :data:`_POPCOUNT_TABLE`).
+    ``a x b`` matrix of bit-difference counts, via XOR then popcount.
     """
-    xor = left[:, None] ^ right[None, :]
-    as_bytes = xor.reshape(-1).view(np.uint8).reshape(xor.shape + (8,))
-    return _POPCOUNT_TABLE[as_bytes].sum(axis=-1)
+    return np.bitwise_count(left[:, None] ^ right[None, :])
 
 
 def _matched_pairs(

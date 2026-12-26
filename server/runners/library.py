@@ -14,8 +14,10 @@ the quality report), so a full chain always refreshes them — even when the
 """
 
 import logging
+from contextlib import closing
 
 from server.jobs import Progress
+from server.runners.embedding import embed_rows
 from server.runners.tagger import tag_one
 from src import clips, depth_embeddings, embeddings, image_stats, index_steps
 from src import perceptual_hash, quality, settings, siglip_grounding
@@ -95,9 +97,9 @@ class _Chain:
         self.done = 0
         progress(total=total, done=0)
 
-    def tick(self, label: str) -> None:
-        """Count one processed media and report it under ``label``."""
-        self.done += 1
+    def tick(self, label: str, count: int = 1) -> None:
+        """Count ``count`` processed media and report them under ``label``."""
+        self.done += count
         self.progress(
             done=self.done, sub=f"{label} · {self.done} / {self.total}"
         )
@@ -176,63 +178,59 @@ def _quality_pass(chain: _Chain, pending: dict) -> int:
     return scored
 
 
-def _embed_rows(chain: _Chain, rows: list) -> int:
-    """Embed every row with the loaded DINOv2 model."""
+def _embed_rows(
+    chain: _Chain, rows: list, label: str, model_id: str, embed_images
+) -> int:
+    """Embed every row with a loaded engine; return how many succeeded.
 
-    def work(row, path):
-        store.upsert_media_embedding(
-            row["id"],
-            embeddings.MODEL_ID,
-            embeddings.vector_to_blob(embeddings.embed_image(path)),
-        )
+    The batched counterpart of :func:`_for_each`: a media that fails is named
+    on the job and the run goes on. A stop request ends the run once the
+    current batch is saved.
+    """
 
-    return _for_each(chain, rows, "embeddings", work)
+    def fail(row, error):
+        if error is None:
+            chain.warn(f"{row['name']}: file missing on disk — skipped")
+            return
+        logger.error("%s failed on %s", label, row["name"], exc_info=error)
+        chain.warn(f"{row['name']}: {type(error).__name__}: {error}")
+
+    succeeded = 0
+    with closing(embed_rows(rows, model_id, embed_images, fail)) as batches:
+        for processed, saved in batches:
+            succeeded += saved
+            chain.tick(label, processed)
+    return succeeded
 
 
 def _embed_pass(chain: _Chain, rows: list) -> int:
     """Embed every pending image with DINOv2; return how many were embedded."""
     embeddings.load_model()
     try:
-        return _embed_rows(chain, rows)
+        return _embed_rows(
+            chain,
+            rows,
+            "embeddings",
+            embeddings.MODEL_ID,
+            embeddings.embed_images,
+        )
     finally:
         embeddings.unload_model()
-
-
-def _depth_rows(chain: _Chain, rows: list) -> int:
-    """Embed every row with the loaded Depth-Anything V2 model."""
-
-    def work(row, path):
-        store.upsert_media_embedding(
-            row["id"],
-            depth_embeddings.MODEL_ID,
-            depth_embeddings.vector_to_blob(
-                depth_embeddings.embed_image(path)
-            ),
-        )
-
-    return _for_each(chain, rows, "composition", work)
 
 
 def _depth_pass(chain: _Chain, rows: list) -> int:
     """Embed every pending image's composition; return how many were done."""
     depth_embeddings.load_model()
     try:
-        return _depth_rows(chain, rows)
+        return _embed_rows(
+            chain,
+            rows,
+            "composition",
+            depth_embeddings.MODEL_ID,
+            depth_embeddings.embed_images,
+        )
     finally:
         depth_embeddings.unload_model()
-
-
-def _siglip_rows(chain: _Chain, rows: list, model_id: str) -> int:
-    """Embed every row with the loaded SigLIP 2 checkpoint."""
-
-    def work(row, path):
-        store.upsert_media_embedding(
-            row["id"],
-            model_id,
-            embeddings.vector_to_blob(siglip_grounding.embed_image(path)),
-        )
-
-    return _for_each(chain, rows, "semantic search", work)
 
 
 def _siglip_pass(chain: _Chain, rows: list) -> int:
@@ -247,7 +245,13 @@ def _siglip_pass(chain: _Chain, rows: list) -> int:
         settings.get_grounding_resolution(),
     )
     try:
-        return _siglip_rows(chain, rows, model_id)
+        return _embed_rows(
+            chain,
+            rows,
+            "semantic search",
+            model_id,
+            siglip_grounding.embed_images,
+        )
     finally:
         siglip_grounding.unload_model()
 

@@ -1,5 +1,5 @@
 /**
- * "Target fps — all videos": the Caption grid's bulk training-profile bar.
+ * "Target fps — all videos": the Datasets media tab's bulk profile bar.
  *
  * Setting the target framerate video by video is tedious when every clip in a
  * dataset trains the same model, so this writes one profile — Wan (16 fps),
@@ -8,7 +8,9 @@
  * the same rule: existing aliases keep the fps they were cut at until they
  * are re-edited.
  *
- * Rendered only when the dataset holds at least one video.
+ * It sits with the dataset's composition, not with captioning: the framerate
+ * is a property of how the set deploys, and the Caption tab is about what the
+ * VLM writes. Rendered only when the dataset holds at least one video.
  */
 
 import { useEffect, useState } from "react";
@@ -18,6 +20,8 @@ import {
 } from "../../api/hooks";
 import type { ClipMode } from "../../api/types";
 import { colors, font } from "../../design/tokens";
+import { ruleLabel } from "../../lib/clipFrames";
+import { FrameRuleInput } from "../molecules/FrameRuleInput";
 
 const PRESETS: { mode: ClipMode; label: string; tip: string }[] = [
   { mode: "wan", label: "Wan · 16", tip: "Wan trains at 16 fps" },
@@ -41,13 +45,22 @@ export function VideoFpsBulkBar({ datasetId }: { datasetId: number | null }) {
 
   if (datasetId == null || !data || data.videos === 0) return null;
 
+  // The rule the videos already agree on, or null when they diverge.
+  const shared =
+    data.mod != null && data.base != null
+      ? { mod: data.mod, base: data.base }
+      : null;
+
   const pick = (mode: ClipMode) => {
     if (apply.isPending) return;
     apply.mutate({
       dataset_id: datasetId,
       mode,
-      // A preset carries its own rate; only custom needs one supplied.
-      fps: mode === "custom" ? Number(customFps) || 24 : undefined,
+      // A preset carries its own rate and rule; only custom needs a rate,
+      // and starts from the rule in force rather than from "any count".
+      ...(mode === "custom"
+        ? { fps: Number(customFps) || 24, ...shared }
+        : {}),
     });
   };
 
@@ -59,7 +72,9 @@ export function VideoFpsBulkBar({ datasetId }: { datasetId: number | null }) {
 
   const note =
     data.fps != null
-      ? `${data.videos} video${data.videos === 1 ? "" : "s"} → ${data.fps} fps`
+      ? `${data.videos} video${data.videos === 1 ? "" : "s"} → ${data.fps} fps · ${
+          shared ? ruleLabel(shared) : "mixed rules"
+        }`
       : `${data.videos} videos · mixed targets`;
 
   return (
@@ -145,6 +160,31 @@ export function VideoFpsBulkBar({ datasetId }: { datasetId: number | null }) {
               fontSize: 10,
               fontFamily: font.mono,
             }}
+          />
+        </label>
+      )}
+      {customOn && (
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 5,
+            fontSize: 9.5,
+            color: colors.textMuted,
+            fontFamily: font.mono,
+          }}
+        >
+          frames
+          <FrameRuleInput
+            rule={shared}
+            onCommit={(next) =>
+              apply.mutate({
+                dataset_id: datasetId,
+                mode: "custom",
+                fps: data.fps ?? (Number(customFps) || 24),
+                ...next,
+              })
+            }
           />
         </label>
       )}

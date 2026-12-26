@@ -26,6 +26,7 @@ import type {
   BalanceNode,
   BalanceSettings,
   DeployFleet,
+  DeployFromDestination,
   DeployLayout,
   DeployOrphans,
   DeploySettings,
@@ -61,6 +62,7 @@ import type {
   HfRepoDetect,
   LibraryGridPage,
   LibrarySource,
+  LibraryTagRule,
   LookalikeResult,
   MediaDetail,
   MediaFullDetail,
@@ -89,6 +91,8 @@ import type {
   TagListPage,
   TaggerModels,
   Triggerword,
+  VersionRow,
+  VersionTree,
   VideoClip,
   VideoConfig,
   WatermarkBox,
@@ -787,6 +791,155 @@ export function useSelectRevision() {
   });
 }
 
+// -- Caption versions (the "Versions" overlay) -------------------------------
+
+/**
+ * Invalidate everything a version operation moves: the overlay's own
+ * queries, plus the grid and detail panel, whose caption text is resolved
+ * through the very revision that just changed.
+ */
+function useVersionInvalidator() {
+  const invalidateCaptions = useCaptionInvalidator();
+  const client = useQueryClient();
+  return () => {
+    client.invalidateQueries({ queryKey: ["version-overview"] });
+    client.invalidateQueries({ queryKey: ["version-tree"] });
+    invalidateCaptions();
+  };
+}
+
+/** The overlay's media list, for the keys the caption grid page shows. */
+export function useVersionOverview(
+  datasetId: number | null,
+  captionType: string,
+  keys: string[],
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["version-overview", datasetId, captionType, keys],
+    queryFn: () =>
+      api.get<{ items: VersionRow[] }>("/versions/overview", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+        keys,
+      }),
+    enabled: enabled && datasetId != null && keys.length > 0,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** One media's version tree (the overlay's centre column). */
+export function useVersionTree(
+  datasetId: number | null,
+  captionType: string,
+  key: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["version-tree", datasetId, captionType, key],
+    queryFn: () =>
+      api.get<VersionTree>("/versions/tree", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+        key,
+      }),
+    enabled: enabled && datasetId != null && !!key,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Move the shared head — every dataset that follows it switches text. */
+export function useSetVersionHead() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: { revision_id: number }) =>
+      api.post("/versions/head", { revision_id: vars.revision_id }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Freeze this dataset on a revision, or release it back to the head. */
+export function useSetVersionPin() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: TargetParams & { revision_id: number | null }) =>
+      api.post(
+        "/versions/pin",
+        { revision_id: vars.revision_id },
+        {
+          dataset_id: vars.dataset_id,
+          caption_type: vars.caption_type,
+          key: vars.key,
+        },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
+/** Start a sub-tree at a revision; only this dataset is pinned to it. */
+export function useBranchVersion() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      revision_id: number;
+      label: string;
+    }) =>
+      api.post(
+        "/versions/branch",
+        { revision_id: vars.revision_id, label: vars.label },
+        { dataset_id: vars.dataset_id },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
+/** Name a revision, or clear its name with an empty alias. */
+export function useSetVersionAlias() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: { revision_id: number; alias: string }) =>
+      api.post("/versions/alias", {
+        revision_id: vars.revision_id,
+        alias: vars.alias,
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Delete a revision; its children reattach to its parent. */
+export function useDeleteVersion() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: { revision_id: number }) =>
+      api.del("/versions/revision", { revision_id: vars.revision_id }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Apply one version operation to the checked media of the page. */
+export function useVersionBulk() {
+  const invalidate = useVersionInvalidator();
+  return useMutation({
+    mutationFn: (vars: {
+      dataset_id: number;
+      caption_type: string;
+      action: string;
+      keys: string[];
+      label?: string;
+    }) =>
+      api.post<{ affected: number }>(
+        "/versions/bulk",
+        { action: vars.action, keys: vars.keys, label: vars.label ?? "" },
+        {
+          dataset_id: vars.dataset_id,
+          caption_type: vars.caption_type,
+        },
+      ),
+    onSuccess: invalidate,
+  });
+}
+
 /** Toggle a media's per-dataset exclusion (greyed in the grid, not deployed). */
 export function useSetHidden() {
   const invalidate = useCaptionInvalidator();
@@ -1342,23 +1495,35 @@ export function useDeployOrphans() {
  * tile appears the moment its own folder has been diffed, and so the view can
  * say how many are left rather than showing nothing for a minute.
  */
-export function useDeployStates(datasetIds: number[]) {
+export function useDeployStates(datasetIds: number[], captionType: string) {
   return useQueries({
     queries: datasetIds.map((datasetId) => ({
-      queryKey: ["deploy-state", datasetId],
+      queryKey: ["deploy-state", datasetId, captionType],
       queryFn: () =>
-        api.get<DeployState>("/deploy/state", { dataset_id: datasetId }),
+        api.get<DeployState>("/deploy/state", {
+          dataset_id: datasetId,
+          caption_type: captionType,
+        }),
       placeholderData: (prev: DeployState | undefined) => prev,
     })),
   });
 }
 
-/** One dataset's panel: its target, its differential plan and its history. */
-export function useDeployTarget(datasetId: number | null) {
+/**
+ * One dataset's panel: its target, its differential plan and its history.
+ *
+ * Like the tiles, it diffs the folders against the caption body the sync
+ * writes — the target's own, else the workspace's — so a dataset whose target
+ * names none is not compared against `txt` while a sync writes `caption`.
+ */
+export function useDeployTarget(datasetId: number | null, captionType: string) {
   return useQuery({
-    queryKey: ["deploy-target", datasetId],
+    queryKey: ["deploy-target", datasetId, captionType],
     queryFn: () =>
-      api.get<DeployTarget>("/deploy/target", { dataset_id: datasetId }),
+      api.get<DeployTarget>("/deploy/target", {
+        dataset_id: datasetId,
+        caption_type: captionType,
+      }),
     enabled: datasetId != null,
     placeholderData: (prev) => prev,
   });
@@ -1401,7 +1566,10 @@ export function useSaveDeployTarget() {
       prune?: boolean;
     }) => api.put<DeployTarget>("/deploy/target", vars),
     onSuccess: (data, vars) => {
-      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      client.setQueriesData(
+        { queryKey: ["deploy-target", vars.dataset_id] },
+        data,
+      );
       invalidate();
     },
   });
@@ -1415,7 +1583,10 @@ export function useSaveDeployTrigger() {
     mutationFn: (vars: { dataset_id: number; words: string }) =>
       api.put<DeployTarget>("/deploy/trigger", vars),
     onSuccess: (data, vars) => {
-      client.setQueryData(["deploy-target", vars.dataset_id], data);
+      client.setQueriesData(
+        { queryKey: ["deploy-target", vars.dataset_id] },
+        data,
+      );
       invalidate();
     },
   });
@@ -1459,6 +1630,28 @@ export function useDeployAll() {
   });
 }
 
+/**
+ * Take the captions edited in a dataset's deploy folders back into the
+ * database as their latest version — the reverse of a sync. The captions the
+ * rest of the app shows changed too, hence both invalidators.
+ */
+export function useSyncFromDestination() {
+  const invalidate = useDeployInvalidator();
+  const invalidateCaptions = useCaptionInvalidator();
+  return useMutation({
+    mutationFn: (vars: { dataset_id: number; caption_type: string }) =>
+      api.post<DeployFromDestination>(
+        "/deploy/from-destination",
+        { dataset_id: vars.dataset_id },
+        { caption_type: vars.caption_type },
+      ),
+    onSuccess: () => {
+      invalidate();
+      invalidateCaptions();
+    },
+  });
+}
+
 export function useUndeploy() {
   const invalidate = useDeployInvalidator();
   return useMutation({
@@ -1473,16 +1666,6 @@ export function useOpenDeployFolder() {
   return useMutation({
     mutationFn: (datasetId: number) =>
       api.post<{ folder: string }>("/deploy/open", { dataset_id: datasetId }),
-  });
-}
-
-export function useDeployMedia() {
-  return useMutation({
-    mutationFn: (vars: {
-      dataset_id: number;
-      keys: string[];
-      caption_type: string;
-    }) => api.post<{ written: number; count: number }>("/deploy/media", vars),
   });
 }
 
@@ -1823,10 +2006,17 @@ export function useSetDatasetVideoConfig() {
       dataset_id: number;
       mode?: ClipMode;
       fps?: number;
+      mod?: number;
+      base?: number;
     }) =>
       api.post<DatasetVideoConfig>(
         `/clips/config/dataset/${vars.dataset_id}`,
-        { mode: vars.mode ?? null, fps: vars.fps ?? null },
+        {
+          mode: vars.mode ?? null,
+          fps: vars.fps ?? null,
+          mod: vars.mod ?? null,
+          base: vars.base ?? null,
+        },
       ),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["dataset-video-config"] });
@@ -1844,10 +2034,14 @@ export function useSetVideoConfig() {
       media_id: number;
       mode?: ClipMode;
       fps?: number;
+      mod?: number;
+      base?: number;
     }) =>
       api.post<VideoConfig>(`/clips/config/${vars.media_id}`, {
         mode: vars.mode ?? null,
         fps: vars.fps ?? null,
+        mod: vars.mod ?? null,
+        base: vars.base ?? null,
       }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["clip-source"] });
@@ -2186,6 +2380,16 @@ export function useAutobuildPreview() {
   return useMutation({
     mutationFn: (recipe: AutobuildRecipe) =>
       api.post<AutobuildStudioPreview>("/autobuild/preview", recipe),
+  });
+}
+
+/** The name of a hovered coverage-map candidate, read on demand. */
+export function useAutobuildMediaName(id: number | null) {
+  return useQuery({
+    queryKey: ["autobuild-media-name", id],
+    queryFn: () => api.get<{ name: string }>(`/autobuild/media-name/${id}`),
+    enabled: id != null,
+    staleTime: Infinity,
   });
 }
 
@@ -2655,14 +2859,47 @@ export function useIndexRun() {
   });
 }
 
+/** Bulk tags reach every media: refresh the rules and the tag readers. */
+function useLibraryTagsInvalidator() {
+  const client = useQueryClient();
+  const invalidateLibraries = useLibrariesInvalidator();
+  const invalidateCaptions = useCaptionInvalidator();
+  return () => {
+    invalidateLibraries();
+    invalidateCaptions();
+    client.invalidateQueries({ queryKey: ["library-tag-rules"] });
+    client.invalidateQueries({ queryKey: ["media-full"] });
+    client.invalidateQueries({ queryKey: ["tag-grounding"] });
+  };
+}
+
 export function useBulkTags() {
-  const invalidate = useLibrariesInvalidator();
+  const invalidate = useLibraryTagsInvalidator();
   return useMutation({
     mutationFn: (vars: {
       library_id: number | null;
       add_tag_ids: number[];
       remove_tag_ids: number[];
     }) => api.post("/libraries/bulk-tags", vars),
+    onSuccess: invalidate,
+  });
+}
+
+/** The tags a library manages: read-only on its media everywhere else. */
+export function useLibraryTagRules(libraryId: number) {
+  return useQuery({
+    queryKey: ["library-tag-rules", libraryId],
+    queryFn: () =>
+      api.get<{ tags: LibraryTagRule[] }>(`/libraries/${libraryId}/tag-rules`),
+  });
+}
+
+/** Make a managed tag editable per media again (media keep their tags). */
+export function useReleaseLibraryTag() {
+  const invalidate = useLibraryTagsInvalidator();
+  return useMutation({
+    mutationFn: (vars: { library_id: number; tag_id: number }) =>
+      api.del(`/libraries/${vars.library_id}/tag-rules/${vars.tag_id}`),
     onSuccess: invalidate,
   });
 }

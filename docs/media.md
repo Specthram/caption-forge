@@ -58,11 +58,22 @@ Crops are rendered into the cache on demand and materialised at deploy time.
 A **video alias** cuts a training clip out of a long video **without writing a
 file**. The editor gives you a full-length overview, a wheel-zoomable
 timeline, frame stepping and a precision crop. The segment snaps to the frame
-counts a trainer accepts (`4n+1` for Wan at 16 fps, `8n+1` for LTX at 24 fps).
+counts a trainer accepts: `n × step + offset` frames, counted at the target
+fps — `4n+1` for Wan at 16 fps, `8n+1` for LTX at 24 fps. **Custom** takes
+any rule you type in the two *frames* boxes (`17n+5` for MiniMax-style
+trainers, `24n+1` for another); typing a rule in the editor switches the
+video to Custom, and the rule follows every fps change until you edit it.
 
 An alias is a captionable sample of its own — the VLM reads frames from
 inside it — and ffmpeg trims, crops and scales it into the deploy folder at
 deploy time (480 short side for Wan, 512 for LTX).
+
+A new alias starts with the latest caption its video shows in that dataset,
+copied as the first revision of its own history (the video's revision tree
+stays with the video). Re-editing the segment keeps the alias's caption.
+Aliases cut before this existed can be backfilled once, app stopped:
+`venv\Scripts\python.exe tools\inherit_clip_captions.py` (backs the database
+up first, never touches an alias that already has a caption).
 
 See [Datasets](datasets.md) for the **Target fps — all videos** bar, which
 puts every video of a dataset on one profile at once instead of setting the

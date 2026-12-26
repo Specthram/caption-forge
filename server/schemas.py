@@ -34,9 +34,14 @@ class ProfileBody(BaseModel):
     type: str | None = None
     type_mode: str | None = None
     temp: float | None = None
+    # Sampling: nucleus mass kept, top-k candidates (0 = no top-k filtering).
+    top_p: float | None = None
+    top_k: int | None = None
     n_ctx: int | None = None
     mmproj_mode: str | None = None
     mmproj: str | None = None
+    # Let a safetensors model run the Python files of its repo.
+    trust_remote_code: bool | None = None
     think: str | None = None
     max_tok: int | None = None
     img_res: int | None = None
@@ -96,6 +101,40 @@ class SelectRevisionBody(BaseModel):
     """Body for pinning/following a caption revision."""
 
     revision_id: int | None = None  # None follows the head
+
+
+class VersionHeadBody(BaseModel):
+    """Body naming the revision a caption's shared head moves to."""
+
+    revision_id: int
+
+
+class VersionPinBody(BaseModel):
+    """Body pinning a dataset on a revision (None follows the head)."""
+
+    revision_id: int | None = None
+
+
+class VersionBranchBody(BaseModel):
+    """Body starting a sub-tree at a revision, under an optional name."""
+
+    revision_id: int
+    label: str = ""
+
+
+class VersionAliasBody(BaseModel):
+    """Body naming a revision (an empty alias clears the name)."""
+
+    revision_id: int
+    alias: str = ""
+
+
+class VersionBulkBody(BaseModel):
+    """Body applying one version operation to a checked selection."""
+
+    action: str  # see src.caption_versions.BULK_ACTIONS
+    keys: list[str]
+    label: str = ""  # the sub-tree name, for "branch"
 
 
 class HiddenBody(BaseModel):
@@ -744,10 +783,16 @@ class ClipPlaceBody(BaseModel):
 
 
 class ClipConfigBody(BaseModel):
-    """Body for setting a video's training profile (Wan / LTX / custom)."""
+    """Body for setting a video's training profile (Wan / LTX / custom).
+
+    ``mod`` and ``base`` are the custom profile's frame rule: valid frame
+    counts are ``mod * n + base`` (``17n+5``). Wan and LTX ignore them.
+    """
 
     mode: str | None = None
     fps: float | None = None
+    mod: int | None = None
+    base: int | None = None
 
 
 class WatermarkBox(BaseModel):

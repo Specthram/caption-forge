@@ -159,6 +159,8 @@ def replace_all(
             key,
             caption_type,
             _replaced(text, find, replace, ignore_case),
+            source="replace",
+            message=f'search & replace "{find} → {replace}"',
         )
         occurrences += hits
         captions += 1

@@ -92,15 +92,24 @@ export function TagChip({
   category,
   color,
   onRemove,
+  locked = false,
+  title,
 }: {
   name: string;
   category?: string;
   color?: string;
   onRemove?: () => void;
+  /** Managed by a library: a lock replaces the remove control. */
+  locked?: boolean;
+  title?: string;
 }) {
   const dotColor = color ?? categoryColor(category);
   return (
     <span
+      title={
+        title ??
+        (locked ? "Managed by the library — edit it in Libraries" : undefined)
+      }
       style={{
         display: "inline-flex",
         alignItems: "center",
@@ -115,7 +124,8 @@ export function TagChip({
     >
       <Dot color={dotColor} size={7} />
       {name}
-      {onRemove && (
+      {locked && <span style={{ fontSize: 9 }}>🔒</span>}
+      {onRemove && !locked && (
         <span
           onClick={onRemove}
           style={{ cursor: "pointer", color: colors.textMuted }}

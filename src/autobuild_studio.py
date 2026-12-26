@@ -304,8 +304,7 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
     """
 
     def __init__(self, corpus, candidates, active: bool, rebal: bool = False):
-        self._corpus = corpus
-        self._candidates = candidates
+        self._hash_twins = corpus.hash_twins
         self._active = active
         self._rebal = rebal
         self._by_id = {cand.id: index for index, cand in enumerate(candidates)}
@@ -317,6 +316,21 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
         self._near = np.zeros(len(candidates), dtype=np.float32)
         self._taken = np.zeros(len(candidates), dtype=bool)
         self._n_taken = 0
+        self._gain_when_taken = np.zeros(len(candidates))
+        # The candidates' own terms, as columns: a pick scores the whole
+        # pool at once instead of looping over it.
+        self._ids = np.array([cand.id for cand in candidates], dtype=np.int64)
+        self._subject = np.array(
+            [cand.subject for cand in candidates], dtype=np.float64
+        )
+        self._quality = np.array(
+            [cand.quality or 0.0 for cand in candidates], dtype=np.float64
+        )
+        self._has_quality = np.array(
+            [cand.quality is not None for cand in candidates], dtype=bool
+        )
+        # Rows sharing a perceptual hash with a picked media.
+        self._twin = np.zeros(len(candidates), dtype=bool)
 
     @staticmethod
     def _matrix(corpus, candidates):
@@ -333,6 +347,18 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
                 vectors[row] = vector
                 has[row] = True
         return vectors, has
+
+    def _mark(self, row: int) -> None:
+        """Record a row as picked, for every later pick to account for."""
+        # Read before the fold: a picked media is at distance 0 of itself.
+        self._gain_when_taken[row] = min(
+            1.0, self._min_dist[row] / GAIN_CEILING
+        )
+        self._taken[row] = True
+        for twin in self._hash_twins.get(int(self._ids[row]), ()):
+            if twin in self._by_id:
+                self._twin[self._by_id[twin]] = True
+        self._fold(row)
 
     def _fold(self, row: int) -> None:
         """Fold a newly-picked vector into the running distances."""
@@ -354,41 +380,36 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
         row = self._by_id.get(media_id)
         if row is None or self._taken[row]:
             return
-        self._taken[row] = True
-        self._fold(row)
+        self._mark(row)
 
-    def gain(self, media_id: int) -> float:
-        """Return a candidate's current diversity gain, 0-1."""
+    def gain_when_taken(self, media_id: int) -> float:
+        """Return the diversity gain, 0-1, a media brought when picked."""
         row = self._by_id.get(media_id)
-        if row is None:
-            return 0.0
-        return float(min(1.0, self._min_dist[row] / GAIN_CEILING))
+        return 0.0 if row is None else float(self._gain_when_taken[row])
 
-    def _is_near_dup(self, row: int) -> bool:
-        """Return whether a row near-duplicates the current selection."""
-        cand = self._candidates[row]
-        twins = self._corpus.hash_twins.get(cand.id, set())
-        if any(self._taken[self._by_id[t]] for t in twins if t in self._by_id):
-            return True
-        return (
-            bool(self._has[row]) and self._nearest_cos[row] >= NEAR_DUP_COSINE
-        )
+    def _near_dups(self, rows: np.ndarray) -> np.ndarray:
+        """Return which rows near-duplicate the current selection."""
+        close = self._nearest_cos[rows] >= NEAR_DUP_COSINE
+        return self._twin[rows] | (self._has[rows] & close)
 
-    def _score(self, row: int) -> float:
-        """Return the composite selection score of a candidate row."""
-        cand = self._candidates[row]
-        grade = (cand.quality or 0.0) / 100.0
-        gain = float(min(1.0, self._min_dist[row] / GAIN_CEILING))
+    def _scores(self, rows: np.ndarray) -> np.ndarray:
+        """Return the composite selection score of each candidate row."""
+        grade = self._quality[rows] / 100.0
+        gain = np.minimum(1.0, self._min_dist[rows] / GAIN_CEILING)
         if self._active:
             weight_q, weight_d, weight_s = SUBJECT_WEIGHTS
-            base = weight_q * grade + weight_d * gain + weight_s * cand.subject
+            base = (
+                weight_q * grade
+                + weight_d * gain
+                + weight_s * self._subject[rows]
+            )
         else:
             weight_q, weight_d = NEUTRAL_WEIGHTS
             base = weight_q * grade + weight_d * gain
-        return base + self._rebalance_penalty(row)
+        return base + self._rebalance_penalty(rows)
 
-    def _rebalance_penalty(self, row: int) -> float:
-        """Return the density penalty docking a crowded candidate (≤ 0).
+    def _rebalance_penalty(self, rows):
+        """Return the density penalty docking crowded candidates (≤ 0).
 
         Off unless the recipe asked to rebalance and enough picks are down;
         then a candidate whose *near* share exceeds
@@ -396,32 +417,34 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
         """
         if not self._rebal or self._n_taken < REBALANCE_MIN_PICKS:
             return 0.0
-        near_share = float(self._near[row]) / self._n_taken
-        return -REBALANCE_WEIGHT * max(0.0, near_share - REBALANCE_MIN_SHARE)
+        near_share = self._near[rows].astype(np.float64) / self._n_taken
+        return -REBALANCE_WEIGHT * np.maximum(
+            0.0, near_share - REBALANCE_MIN_SHARE
+        )
 
     def pick(self, rows, allow_near_dup: bool) -> int | None:
-        """Pick the best untaken row, skipping near-dups unless allowed."""
-        best_row = None
-        best_key = None
-        for row in rows:
-            if self._taken[row]:
-                continue
-            if not allow_near_dup and self._is_near_dup(row):
-                continue
-            cand = self._candidates[row]
-            key = (
-                self._score(row),
-                cand.quality is not None,
-                cand.quality or 0.0,
-                -cand.id,
-            )
-            if best_key is None or key > best_key:
-                best_key = key
-                best_row = row
-        if best_row is None:
+        """Pick the best untaken row, skipping near-dups unless allowed.
+
+        Ties go to a scored media, then the best quality, then the lowest
+        id, so the same recipe always proposes the same set.
+        """
+        rows = np.asarray(rows, dtype=np.intp)
+        usable = ~self._taken[rows]
+        if not allow_near_dup:
+            usable &= ~self._near_dups(rows)
+        rows = rows[usable]
+        if not rows.size:
             return None
-        self._taken[best_row] = True
-        self._fold(best_row)
+        order = np.lexsort(
+            (
+                -self._ids[rows],
+                self._quality[rows],
+                self._has_quality[rows],
+                self._scores(rows),
+            )
+        )
+        best_row = int(rows[order[-1]])
+        self._mark(best_row)
         return best_row
 
     def row_of(self, media_id: int) -> int | None:
@@ -481,8 +504,11 @@ def select(corpus, candidates, recipe: Recipe):
     meta: dict = {}
 
     def commit(media_id: int, near_dup: bool) -> None:
-        meta[media_id] = {"gain": picker.gain(media_id), "near_dup": near_dup}
         picker.take(media_id)
+        meta[media_id] = {
+            "gain": picker.gain_when_taken(media_id),
+            "near_dup": near_dup,
+        }
         picks.append(media_id)
 
     for media_id in forced:
@@ -716,10 +742,10 @@ def clusters(corpus, picks, recipe: Recipe) -> list:
     return result
 
 
-def cluster_of(corpus, picks, recipe: Recipe) -> dict:
-    """Return ``{media_id: cluster index}`` over the picks' sub-families."""
+def cluster_of(groups: list) -> dict:
+    """Return ``{media_id: cluster index}`` of :func:`clusters`' groups."""
     mapping = {}
-    for entry in clusters(corpus, picks, recipe):
+    for entry in groups:
         for media_id in entry["media_ids"]:
             mapping[media_id] = entry["id"]
     return mapping
@@ -759,26 +785,30 @@ def proximity_edges(corpus, picks, floor: float = PROXIMITY_FLOOR) -> list:
         picks.
     """
     ids = [media_id for media_id in picks if media_id in corpus.vectors]
-    depth = corpus.depth_vectors
-    edges = []
-    for index, first in enumerate(ids):
-        vector = corpus.vectors[first]
-        first_depth = depth.get(first)
-        for second in ids[index + 1 :]:
-            dino = float(vector @ corpus.vectors[second])
-            second_depth = depth.get(second)
-            comp = (
-                float(first_depth @ second_depth)
-                if first_depth is not None and second_depth is not None
-                else 0.0
-            )
-            if max(dino, COMP_W * comp) >= floor:
-                low, high = (
-                    (first, second) if first < second else (second, first)
-                )
-                edges.append([low, high, round(dino, 3), round(comp, 3)])
-    edges.sort()
-    return edges
+    if len(ids) < 2:
+        return []
+    dino = _pairwise_cosines(ids, corpus.vectors)
+    comp = _pairwise_cosines(ids, corpus.depth_vectors)
+    linked = np.triu(np.maximum(dino, COMP_W * comp) >= floor, k=1)
+    return sorted(
+        [
+            min(ids[row], ids[col]),
+            max(ids[row], ids[col]),
+            round(float(dino[row, col]), 3),
+            round(float(comp[row, col]), 3),
+        ]
+        for row, col in np.argwhere(linked).tolist()
+    )
+
+
+def _pairwise_cosines(ids: list, vectors: dict) -> np.ndarray:
+    """Return the cosine of every pair of ids, 0 where one has no vector."""
+    known = [row for row, media_id in enumerate(ids) if media_id in vectors]
+    cosines = np.zeros((len(ids), len(ids)), dtype=np.float64)
+    if known:
+        matrix = np.stack([vectors[ids[row]] for row in known])
+        cosines[np.ix_(known, known)] = matrix @ matrix.T
+    return cosines
 
 
 _ZONE_REASONS = {

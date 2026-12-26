@@ -113,6 +113,25 @@ export const colors = {
   negBorderSoft: "#3a2b28",
   negMuted: "#8a5a50",
 
+  // Caption versions overlay ("⑂ Versions") — the surfaces of a screen
+  // that is all state: a version is followed, frozen, branched or dropped,
+  // and each answer owns a tinted button/badge pair. The page sits a shade
+  // below the app background so the tree reads as its own workspace.
+  versions: "#0e0f12",
+  okBg: "#1d2b1f",
+  okBorder: "#2f4a33",
+  okText: "#8fd194",
+  pinBg: "#2b2417",
+  branchBg: "#221d2e",
+  branchBorder: "#3d3352",
+  dangerTint: "#2b1a18",
+  dangerBorder: "#4a2a26",
+  aliasBg: "#1a2430",
+  pickedBg: "#1a2027",
+  pickedBorder: "#3a5a7a",
+  compareBg: "#141a15",
+  compareText: "#b9c9ba",
+
   // Tag categories
   catCharacter: "#e06c9d",
   catFraming: "#e0b356",
@@ -173,6 +192,8 @@ export function profileTypeColor(key: string): string {
   switch (key) {
     case "qwen3":
     case "qwen3.6":
+    case "qwen3.8":
+    case "qwen4":
       return colors.info;
     case "gemma3":
     case "gemma3n":
@@ -340,6 +361,51 @@ export function deployColor(status: string | null | undefined): string {
       return colors.warn;
     case "red":
       return colors.danger;
+    default:
+      return colors.textFaint;
+  }
+}
+
+/**
+ * Provenance badge of a caption revision (``source`` in
+ * :mod:`src.caption_versions`). A revision written before the column
+ * existed carries no source and reads as an em dash rather than a guess.
+ */
+export function versionSource(source: string): {
+  text: string;
+  color: string;
+} {
+  switch (source) {
+    case "vlm":
+      return { text: "VLM", color: colors.info };
+    case "review":
+      return { text: "review fix", color: colors.mixed };
+    case "replace":
+      return { text: "s&r", color: colors.warn };
+    case "manual":
+      return { text: "manual", color: colors.ok };
+    case "deploy":
+      return { text: "deploy", color: colors.accent };
+    case "branch":
+      return { text: "sub-tree", color: colors.mixed };
+    default:
+      return { text: "—", color: colors.textFaint };
+  }
+}
+
+/**
+ * State colour of a media row in the versions overlay: green follows the
+ * shared head, amber is frozen on a version, purple is frozen on a
+ * sub-tree, grey has no caption to version yet.
+ */
+export function versionStateColor(state: string): string {
+  switch (state) {
+    case "follow":
+      return colors.ok;
+    case "pinned":
+      return colors.warn;
+    case "branch":
+      return colors.mixed;
     default:
       return colors.textFaint;
   }

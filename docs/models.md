@@ -17,7 +17,7 @@ for gated repositories.
 
 | Job | Models |
 | --- | --- |
-| Captioning | Qwen2.5-VL, Qwen3-VL, Qwen3.6, Gemma 3, Gemma 4, JoyCaption, Mistral Small 3.2… |
+| Captioning | Qwen2.5-VL, Qwen3-VL, Qwen3.6, Qwen3.8, Qwen4, Gemma 3, Gemma 4, JoyCaption, Mistral Small 3.2… |
 | Caption review (judge) | Any of the above, chosen independently from the captioner |
 | Quality scoring | MUSIQ, TOPIQ-NR, LAION-Aes (and Q-Align) |
 | Similarity / diversity | DINOv2 ViT-S |
@@ -41,13 +41,26 @@ select when captioning or reviewing — you never re-enter parameters.
 - **Hugging Face** repo, or a **local file**.
 - **Weights format**: `safetensors` or `gguf`. GGUF quantisations need
   `llama-cpp-python` (offered by `install.bat`, `pip install llama-cpp-python`
-  otherwise) and take an extra `mmproj` file for the vision tower.
+  otherwise) and take an extra `mmproj` file for the vision tower. For a GGUF
+  split in several files, keep them all in one folder and pick the first one
+  (`…-00001-of-0000N.gguf`).
 - **Type**: `caption` or `judge`, which is what the pickers filter on.
+
+- **Run the repository's code** — `safetensors` only, off by default. Most
+  architectures are built into the app; a few models ship their own Python
+  files and refuse to load without them. Turning it on runs that code on your
+  machine with your access rights, so do it only for an author you trust. It
+  turns itself off when you point the profile at another model.
 
 ### Generation
 
 - **Max new tokens** — the length ceiling of a caption.
-- **Thinking** — for models with a reasoning mode.
+- **Temperature**, **Top-p**, **Top-k** — the sampling. Top-k `0` means no
+  top-k filtering; sampling only applies above temperature `0` (greedy).
+- **Thinking** — `Off` suppresses reasoning, `Auto` strips it from the saved
+  caption, `On` keeps it. Models with a reasoning mode are asked not to think
+  through their chat template; the others (GGUF before Qwen3.6, JoyCaption) are told so
+  in a system message, and whatever still slips through is stripped.
 - **Context (n_ctx)** — GGUF only, the context window the model is loaded
   with.
 
@@ -65,6 +78,23 @@ a video-tuned model keeps its own settings whatever prompt you point at it:
 The editor shows the resulting frame count and the cost live. If a GGUF
 profile runs out of context, the fix is to sample fewer seconds, drop the fps,
 or raise **Context (n_ctx)**.
+
+## Qwen4
+
+Qwen4-35B-A3B reads images and video. What to know before picking it:
+
+- **Prefer GGUF.** The `safetensors` weights are loaded whole on the GPU, and
+  the repositories hold about 68 GB (FP8) or 123 GB (BF16). In GGUF, a
+  4-bit quantisation is about 35 GB, 11.5 GB of which is a lookup table
+  llama.cpp can leave on disk.
+- **Versions.** `transformers` 5.26 or later, and for GGUF a `llama-cpp-python`
+  build that knows the architecture: the one `install.bat` offers, 0.4.10 or
+  later. An existing install has to be updated.
+- **Thinking.** It reasons before answering unless **Thinking** is `Off`. If
+  captions come back empty, the reasoning used up **Max new tokens**: turn
+  thinking off or raise the limit.
+- **Run the repository's code** can stay off: Caption Forge uses the processor
+  published by Hugging Face instead of the one shipped as code by Qwen.
 
 ## GGUF compute
 

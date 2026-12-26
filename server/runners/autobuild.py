@@ -16,6 +16,8 @@ import re
 import threading
 from dataclasses import replace
 
+import numpy as np
+
 from src import (
     autobuild_studio,
     config,
@@ -227,6 +229,9 @@ def _dinov2_vectors(ids) -> dict:
 # fresh Build recomputes and refills it, so index/quality changes still land.
 _POOL_MEMO_LOCK = threading.Lock()
 _POOL_MEMO: dict = {}
+# The swap strip's own entry: it searches the whole library, whatever the
+# recipe's scope. Dropped by the next Build, under the same lock.
+_SWAP_MEMO: dict = {}
 
 
 def _pool_fingerprint(recipe: Recipe) -> tuple:
@@ -294,7 +299,7 @@ def _semantic_relevance(query: str, ids) -> dict | None:
     )
 
 
-def _select_stages(recipe: Recipe, reuse: bool = False):
+def _select_stages(recipe: Recipe, reuse: bool = False, remember: bool = True):
     """Run pool → corpus → prepare → select, yielding each stage key.
 
     A generator form of :func:`_select_for`: it yields the key of a stage
@@ -306,6 +311,8 @@ def _select_stages(recipe: Recipe, reuse: bool = False):
     With ``reuse`` set and a matching scope, the pool, corpus and cached
     per-query SigLIP relevance come from the memo, so a pick edit reruns
     only ``prepare`` and ``select``; the pool/vectors stages then flash by.
+    ``remember`` off leaves the memo alone — for a run that is not the
+    Studio's, whose next pick edit would otherwise start cold.
     """
     fingerprint = _pool_fingerprint(recipe)
     with _POOL_MEMO_LOCK:
@@ -340,7 +347,11 @@ def _select_stages(recipe: Recipe, reuse: bool = False):
         recipe, pool, tags, corpus.vectors, relevance
     )
     picks, meta = autobuild_studio.select(corpus, candidates, recipe)
+    if not remember:
+        return corpus, candidates, picks, meta, tags, pref
     with _POOL_MEMO_LOCK:
+        if not reuse:
+            _SWAP_MEMO.clear()
         _POOL_MEMO.clear()
         _POOL_MEMO.update(
             key=fingerprint,
@@ -353,14 +364,16 @@ def _select_stages(recipe: Recipe, reuse: bool = False):
     return corpus, candidates, picks, meta, tags, pref
 
 
-def _select_for(recipe: Recipe, reuse: bool = False) -> tuple:
+def _select_for(
+    recipe: Recipe, reuse: bool = False, remember: bool = True
+) -> tuple:
     """Run the pool → corpus → prepare → select pipeline for a recipe.
 
     The shared core of the live preview and the living-dataset upgrades:
     returns ``(corpus, candidates, picks, meta, tags, pref)``. Drives
     :func:`_select_stages` to completion, ignoring the stage keys.
     """
-    stages = _select_stages(recipe, reuse)
+    stages = _select_stages(recipe, reuse, remember)
     outcome: tuple = ()
     try:
         while True:
@@ -445,7 +458,9 @@ def _assemble(recipe, corpus, candidates, picks, meta, tags, pref, stale=()):
     """Assemble the preview payload from the selection outcome."""
     by_id = {cand.id: cand for cand in candidates}
     pick_cands = [by_id[mid] for mid in picks if mid in by_id]
-    cluster = autobuild_studio.cluster_of(corpus, pick_cands, recipe)
+    clusters = autobuild_studio.clusters(corpus, pick_cands, recipe)
+    cluster = autobuild_studio.cluster_of(clusters)
+    zones = autobuild_studio.uncovered_zones(corpus, candidates, picks)
     panel = _panel(recipe, corpus, picks, tags)
     picked_cards = [
         _pick_card(by_id[mid], meta, recipe, corpus, cluster)
@@ -471,9 +486,12 @@ def _assemble(recipe, corpus, candidates, picks, meta, tags, pref, stale=()):
         "shortfall": max(0, recipe.size - len(picks)),
         "pref_before": pref[0],
         "pref_after": pref[1],
-        "clusters": autobuild_studio.clusters(corpus, pick_cands, recipe),
-        "zones": autobuild_studio.uncovered_zones(corpus, candidates, picks),
-        "map": _map(corpus, candidates, picks, recipe, cluster),
+        "clusters": clusters,
+        "zones": zones,
+        "map": {
+            **_map_points(corpus, candidates, picks, recipe, cluster),
+            "zones": zones,
+        },
         "proximity": _proximity(corpus, picks),
         "undepthed": _undepthed(corpus, candidates),
         "stale_tags": list(stale),
@@ -563,31 +581,35 @@ def _pick_card(cand, meta, recipe, corpus, cluster) -> dict:
     }
 
 
-def _map(corpus, candidates, picks, recipe, cluster) -> dict:
-    """Return the coverage map's role-tagged points and zones.
+def _map_points(corpus, candidates, picks, recipe, cluster) -> dict:
+    """Return the coverage map's size and points.
 
-    ``cluster`` maps a pick id to its sub-family index, sent per point so
-    the front-end can colour picks by cluster when a highlight is active.
+    The picks and the seeds are described one by one in ``points``. The
+    plain candidates — the whole library — travel as bare columns
+    (``candidates``: parallel ``ids``/``x``/``y``), which keeps the payload
+    small; the name of a hovered one is read on demand
+    (:func:`media_name`). ``cluster`` maps a pick id to its sub-family
+    index, so the front-end can colour picks by cluster.
     """
     picked = set(picks)
     seeds = set(recipe.seed_media_ids)
     points = []
+    columns: dict = {"ids": [], "x": [], "y": []}
     for cand in candidates:
-        point = corpus.xy.get(cand.id)
+        point = _round_point(corpus.xy.get(cand.id))
         if point is None:
             continue
-        if cand.id in seeds:
-            role = "seed"
-        elif cand.id in picked:
-            role = "pick"
-        else:
-            role = "candidate"
+        if cand.id not in seeds and cand.id not in picked:
+            columns["ids"].append(cand.id)
+            columns["x"].append(point[0])
+            columns["y"].append(point[1])
+            continue
         points.append(
             {
                 "id": cand.id,
                 "name": cand.name,
-                "xy": _round_point(point),
-                "role": role,
+                "xy": point,
+                "role": "seed" if cand.id in seeds else "pick",
                 "cluster": cluster.get(cand.id),
             }
         )
@@ -595,8 +617,14 @@ def _map(corpus, candidates, picks, recipe, cluster) -> dict:
         "width": dataset_compose.MAP_WIDTH,
         "height": dataset_compose.MAP_HEIGHT,
         "points": points,
-        "zones": autobuild_studio.uncovered_zones(corpus, candidates, picks),
+        "candidates": columns,
     }
+
+
+def media_name(media_id: int) -> str | None:
+    """Return a media's display name, or None when it does not exist."""
+    media = store.get_media_display(media_id)
+    return None if media is None else media["name"]
 
 
 def _dominant_tag(picks) -> dict | None:
@@ -638,6 +666,7 @@ def _empty_preview() -> dict:
             "width": dataset_compose.MAP_WIDTH,
             "height": dataset_compose.MAP_HEIGHT,
             "points": [],
+            "candidates": {"ids": [], "x": [], "y": []},
             "zones": [],
         },
         "proximity": {
@@ -708,6 +737,35 @@ def suggested_tags(query: str) -> dict:
     }
 
 
+def _swap_pool(recipe: Recipe) -> tuple:
+    """Return ``(by_id, ids, matrix)`` the swap strip searches.
+
+    ``matrix`` holds the unit DINOv2 vector of each media of ``ids``. Kept
+    until the next Build, and taken from the Studio's own pool when that
+    one already spans the whole library: opening a strip never rereads it.
+    """
+    key = _pool_fingerprint(recipe)
+    with _POOL_MEMO_LOCK:
+        if _SWAP_MEMO.get("key") == key:
+            return _SWAP_MEMO["search"]
+        shared = dict(_POOL_MEMO) if _POOL_MEMO.get("key") == key else None
+    if shared:
+        pool, vectors = shared["pool"], shared["corpus"].vectors
+    else:
+        pool = _pool_of(recipe)
+        vectors = _dinov2_vectors([item["id"] for item in pool])
+    ids = list(vectors)
+    matrix = np.stack([vectors[mid] for mid in ids]) if ids else np.empty(0)
+    if ids:
+        norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+        matrix = matrix / np.where(norms > 0, norms, 1.0)
+    search = ({item["id"]: item for item in pool}, ids, matrix)
+    with _POOL_MEMO_LOCK:
+        _SWAP_MEMO.clear()
+        _SWAP_MEMO.update(key=key, search=search)
+    return search
+
+
 def neighbors(params) -> dict:
     """Return replacement candidates for a pick: visual neighbours or a search.
 
@@ -719,21 +777,16 @@ def neighbors(params) -> dict:
     """
     metric = params.metric or dataset_compose.quality.DEFAULT_METRIC
     recipe = Recipe(media_type=params.media_type, metric=metric)
-    pool = _pool_of(recipe)
-    ids = [item["id"] for item in pool]
-    vectors = _dinov2_vectors(ids)
-    target = vectors.get(params.media_id)
-    if target is None:
+    by_id, ids, matrix = _swap_pool(recipe)
+    if params.media_id not in ids:
         return {"neighbors": []}
-    unit = target / (float((target @ target) ** 0.5) or 1.0)
     exclude = set(params.exclude_ids or ()) | {params.media_id}
-    by_id = {item["id"]: item for item in pool}
-    cosine_of = {}
-    for media_id, vector in vectors.items():
-        if media_id in exclude:
-            continue
-        other = vector / (float((vector @ vector) ** 0.5) or 1.0)
-        cosine_of[media_id] = float(unit @ other)
+    cosines = matrix @ matrix[ids.index(params.media_id)]
+    cosine_of = {
+        media_id: cosine
+        for media_id, cosine in zip(ids, cosines.tolist())
+        if media_id not in exclude
+    }
     query = (getattr(params, "q", "") or "").strip().lower()
     if query:
         ranked = _neighbor_search(query, by_id, cosine_of)
@@ -843,7 +896,9 @@ def compute_upgrades(dataset_id: int) -> dict:
     if stored is None or not stored["live"]:
         return {"dataset_id": dataset_id, "upgrades": []}
     recipe = _recipe_from_dict(stored["recipe"])
-    _corpus, candidates, picks, meta, _tags, _pref = _select_for(recipe)
+    _corpus, candidates, picks, meta, _tags, _pref = _select_for(
+        recipe, remember=False
+    )
     by_id = {cand.id: cand for cand in candidates}
     members = store.media_in_dataset(dataset_id)
     member_ids = {item["id"] for item in members}

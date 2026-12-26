@@ -30,7 +30,11 @@ from src.sqlite_store.captions import (
 )
 from src.sqlite_store.folder_rules import folder_rules_map
 from src.sqlite_store.media import _media_dicts, ingest_file
-from src.sqlite_store.tags import add_tag_to_media, get_or_create_tag_reuse
+from src.sqlite_store.tags import (
+    add_tag_to_media,
+    apply_library_tag_rules,
+    get_or_create_tag_reuse,
+)
 
 
 def _watermark_tab_sql(wm_tab) -> str:
@@ -911,4 +915,5 @@ def scan_library(
             summary["captions_imported"] += 1
         if progress is not None:
             progress(done, total)
+    apply_library_tag_rules(library_id)
     return summary

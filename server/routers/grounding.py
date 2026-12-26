@@ -6,7 +6,7 @@ back a stored run, marking a claim non-validated or dropping a hallucinated
 tag are plain synchronous REST: no model, no queue.
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from server.jobs import manager
 from server.runners import grounding as runner
@@ -132,6 +132,9 @@ def reject_claim(body: RejectClaimBody) -> dict:
 @router.post("/tags/remove")
 def remove_tag(body: RemoveTagBody) -> dict:
     """Detach a hallucinated tag from a media and drop its scores."""
-    storage.remove_grounded_tag(body.key, body.tag_id)
+    if not storage.remove_grounded_tag(body.key, body.tag_id):
+        raise HTTPException(
+            status_code=409, detail="This tag is managed by a library."
+        )
     model_id = settings.get_grounding_model_id()
     return {"tags": storage.tag_grounding(body.key, model_id)}

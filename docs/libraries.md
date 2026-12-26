@@ -28,8 +28,8 @@ button that needs it, and libraries report it as *off* rather than *missing*.
 | **Thumbnails** | PIL / ffmpeg | CPU, ~180 KB per media | Cached previews so grids never load originals |
 | **Quality scores** | MUSIQ, TOPIQ-NR, LAION-Aes | GPU, ~0.1 s per image | Quality badges, quality sorting, the dataset quality report |
 | **Embeddings — similarity** | DINOv2 ViT-S | GPU, ~0.4 GB VRAM | Near-duplicates, the diversity map, Auto-build |
-| **Embeddings — composition** | Depth-Anything V2 Small | GPU, ~0.5 GB VRAM | Style-invariant depth signatures that catch re-skins (same composition, different style) DINOv2 rates as far apart |
-| **Embeddings — semantic search** | SigLIP 2 | GPU, ~1.6 GB VRAM | Typing what you're looking for and having the library ranked by meaning, in the dataset composer |
+| **Embeddings — composition** | Depth-Anything V2 Small | GPU, ~2.1 GB VRAM | Style-invariant depth signatures that catch re-skins (same composition, different style) DINOv2 rates as far apart |
+| **Embeddings — semantic search** | SigLIP 2 | GPU, ~2.8 GB VRAM (default SO400M 512) | Typing what you're looking for and having the library ranked by meaning, in the dataset composer |
 | **Auto-tags** | WD14 EVA02-Large v3 | GPU, ~1.2 GB VRAM | Booru tags for search and tag-guided captions |
 
 The chain runs cheap CPU work first, then the GPU models one at a time.
@@ -60,6 +60,12 @@ what to keep — nothing is deleted for you.
 
 The **Bulk tags** action adds or removes a tag on every media of the library
 at once — the fastest way to stamp a whole source folder with its origin.
+
+The library then **manages** that tag, and the card lists it under *Added* or
+*Removed*. Everywhere else it is read-only on the library's media: an added tag
+shows a 🔒 and cannot be taken off, a removed tag cannot be put back (the
+auto-tagger skips it too). A scan applies the same tags to new files. Click ✕
+on a listed tag to unlock it; media keep the tags they have at that point.
 
 ## Folder → tag rules
 

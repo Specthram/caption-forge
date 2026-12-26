@@ -112,6 +112,11 @@ def restore(body: RestoreBody) -> dict:
         db_backup.restore_backup(body.filename)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="The database is in use: stop the running job first.",
+        ) from exc
     return {"ok": True}
 
 

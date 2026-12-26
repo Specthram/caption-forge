@@ -19,6 +19,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from src import db_pool
 from src.constants import DB_PATH, DEFAULT_TAG_CATEGORIES, STORAGE_DIR
 
 # Stored in the ``schema_version`` table. Pinned at 1 pre-deployment (schema
@@ -116,6 +117,11 @@ CREATE TABLE IF NOT EXISTS media (
     -- 'custom') and the target fps it resolves to.
     fps_mode TEXT,
     target_fps REAL,
+    -- The frame rule of the 'custom' profile, ``frame_step * n + frame_base``
+    -- (17n+5 for a trainer that asks for it). NULL until one is typed; Wan
+    -- and LTX carry their own fixed rule and ignore these.
+    frame_step INTEGER,
+    frame_base INTEGER,
     -- Source video timing, filled by the same cheap probe of the Index chain
     -- that fills width/height: the container's duration in seconds and its
     -- native frame rate. They back the "duration" badge on every video
@@ -290,6 +296,13 @@ CREATE TABLE IF NOT EXISTS caption_revision (
         REFERENCES caption_revision (id),
     content TEXT NOT NULL DEFAULT '',
     message TEXT,
+    -- Where the text came from (see src.caption_versions.SOURCES):
+    -- 'manual' | 'vlm' | 'review' | 'replace' | 'branch' | 'deploy'. NULL on
+    -- the revisions written before the column existed.
+    source TEXT,
+    -- Free-text name the versions overlay gives a revision ("gold master",
+    -- "booru short"); also seeded from a branch/bulk label.
+    alias TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -617,6 +630,22 @@ CREATE TABLE IF NOT EXISTS media_tag (
 -- would otherwise be a full table scan.
 CREATE INDEX IF NOT EXISTS idx_media_tag_tag_id ON media_tag (tag_id);
 
+-- Tags managed by a library: what its "Bulk tags" action last did with each.
+-- 'add' = every media of the library carries the tag, 'remove' = none does.
+-- While the row exists the tag is read-only on those media everywhere else
+-- (see src.sqlite_store.tags), and a scan re-applies it to new files.
+CREATE TABLE IF NOT EXISTS library_tag_rule (
+    library_id INTEGER NOT NULL
+        REFERENCES library (id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL
+        REFERENCES tag (id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('add', 'remove')),
+    PRIMARY KEY (library_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_library_tag_rule_tag_id
+    ON library_tag_rule (tag_id);
+
 -- Watermark zones (see src.watermark): one row per detected/patched
 -- filigrane on a media. Non-destructive — the source file is never touched.
 -- A zone records its bounding box in fractions (0-1) of the SOURCE image so
@@ -670,6 +699,16 @@ CREATE INDEX IF NOT EXISTS idx_watermark_zone_media
 -- reached through several files must map to a single media row.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sha256_live
     ON media (sha256) WHERE deleted_at IS NULL;
+
+-- The grids' default order (newest first): without it every page sorts the
+-- whole library before keeping its 60 rows.
+CREATE INDEX IF NOT EXISTS idx_media_created
+    ON media (created_at DESC, id DESC);
+
+-- Resolving a media's file on disk, the most frequent lookup of the app;
+-- UNIQUE(path) does not help it.
+CREATE INDEX IF NOT EXISTS idx_media_file_media
+    ON media_file (media_id);
 """
 
 
@@ -690,13 +729,47 @@ def connect(db_path=None) -> sqlite3.Connection:
     connections are the safe pattern under worker threads). ``db_path`` is a
     file or SQLite ``file:`` URI (tests pass in-memory URIs), default
     :func:`get_db_path`. Rows are ``sqlite3.Row``.
+
+    Without ``db_path`` the connection is a reused one, and closing it hands
+    it back (see :mod:`src.db_pool`).
     """
-    target = db_path if db_path is not None else get_db_path()
-    conn = sqlite3.connect(str(target), uri=_is_uri(target))
+    if db_path is None:
+        return _POOL.acquire(get_db_path())
+    return _open(db_path)
+
+
+def _open(target) -> db_pool.PooledConnection:
+    """Open a new configured connection to a file or SQLite URI."""
+    # The pool lends a connection to one thread at a time, but not always
+    # to the thread that opened it.
+    conn = sqlite3.connect(
+        str(target),
+        uri=_is_uri(target),
+        check_same_thread=False,
+        factory=db_pool.PooledConnection,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+_POOL = db_pool.ConnectionPool(_open)
+
+
+def close_idle_connections() -> None:
+    """Close the connections kept open for reuse (none is in use)."""
+    _POOL.close_idle()
+
+
+def exclusive_access(timeout: float = 10.0):
+    """Return a context in which the app holds no connection to its database.
+
+    For an operation on the file itself. Callers of :func:`connect` wait for
+    its end; ``TimeoutError`` is raised when one of them does not finish
+    within ``timeout`` seconds.
+    """
+    return _POOL.paused(timeout)
 
 
 def checkpoint_wal(db_path=None) -> None:
@@ -1019,6 +1092,8 @@ def ensure_database(db_path=None):
                 ("clip_mute", "clip_mute INTEGER NOT NULL DEFAULT 0"),
                 ("fps_mode", "fps_mode TEXT"),
                 ("target_fps", "target_fps REAL"),
+                ("frame_step", "frame_step INTEGER"),
+                ("frame_base", "frame_base INTEGER"),
                 # Watermark "flatten to disk": the media's virtual patches were
                 # baked into its source file. wm_flat_sha keeps the pre-flatten
                 # content sha so a revert restores both the bytes (from the
@@ -1055,6 +1130,13 @@ def ensure_database(db_path=None):
                 "WHERE duration_sec IS NOT NULL"
             )
             _ensure_column(conn, "media_tag", "source", "source TEXT")
+            # Caption revisions gained a provenance tag and a free-text
+            # alias with the versions overlay (see src.caption_versions).
+            for column, definition in (
+                ("source", "source TEXT"),
+                ("alias", "alias TEXT"),
+            ):
+                _ensure_column(conn, "caption_revision", column, definition)
             # Subfolder mapping columns on the library table (see
             # src.folder_rules): back-filled for databases created before it.
             for column, definition in (

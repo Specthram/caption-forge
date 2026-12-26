@@ -31,6 +31,7 @@ import type {
 } from "../../api/types";
 import { colors, font, radii } from "../../design/tokens";
 import { AutoBuildCoverageMap } from "../molecules/AutoBuildCoverageMap";
+import { useStudioHover } from "../../store/studioHoverStore";
 import { AutoBuildProximity } from "../molecules/AutoBuildProximity";
 
 const SUGGEST_DEBOUNCE_MS = 500;
@@ -125,7 +126,8 @@ export function AutoBuildStudio({
   const [proxHover, setProxHover] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [result, setResult] = useState<AutobuildStudioPreview | null>(null);
-  const [hovered, setHovered] = useState<number | null>(null);
+  // Set only, never read here: a hover must not re-render the Studio.
+  const setHovered = useStudioHover((state) => state.setHovered);
   const [swapId, setSwapId] = useState<number | null>(null);
   const [swapQ, setSwapQ] = useState("");
   const [selId, setSelId] = useState<number | null>(null);
@@ -1040,8 +1042,6 @@ export function AutoBuildStudio({
           {/* ---- right: composition ---- */}
           <CompositionPanel
             result={result}
-            hovered={hovered}
-            onHover={setHovered}
             recipe={recipe}
             recomputing={recomputing}
             view={view}
@@ -1674,8 +1674,6 @@ const fileUrl = (id: number) => `/api/media/${id}/file`;
 
 function CompositionPanel({
   result,
-  hovered,
-  onHover,
   recipe,
   recomputing,
   view,
@@ -1687,8 +1685,6 @@ function CompositionPanel({
   onToggleRebal,
 }: {
   result: AutobuildStudioPreview | null;
-  hovered: number | null;
-  onHover: (id: number | null) => void;
   recipe: AutobuildRecipe;
   recomputing: boolean;
   view: "grid" | "clusters" | "proximity";
@@ -1703,7 +1699,6 @@ function CompositionPanel({
     return <div style={{ ...sidePanel, color: colors.textFaint }}>…</div>;
   }
   const { size, pillars } = result;
-  const clusterColors = result.clusters.map((cluster) => cluster.color);
   const dominant = result.clusters[0] ?? null;
   return (
     <div style={{ ...sidePanel, opacity: recomputing ? 0.55 : 1 }}>
@@ -1883,9 +1878,7 @@ function CompositionPanel({
         </div>
         <AutoBuildCoverageMap
           map={result.map}
-          hovered={hovered}
-          onHover={onHover}
-          clusterColors={clusterColors}
+          clusters={result.clusters}
           clusterHighlight={clusterSel}
           colorByCluster={view === "clusters" || clusterSel != null}
           selectedPick={selId}

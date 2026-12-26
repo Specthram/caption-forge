@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, Query
 
+from server import thumbs
 from server.routers import clips, crops
 from src import caption_score, quality, settings, storage
 from src import sqlite_store as store
@@ -57,10 +58,12 @@ def grid(
     wm = _watermark_status_bulk(ids)
     return {
         "total": total,
-        "items": [
-            _card(item, tags.get(item["id"], []), wm.get(item["id"]))
-            for item in page
-        ],
+        "items": thumbs.stamp(
+            [
+                _card(item, tags.get(item["id"], []), wm.get(item["id"]))
+                for item in page
+            ]
+        ),
     }
 
 
@@ -151,6 +154,7 @@ def _detail_payload(media: dict, media_id: int) -> dict:
             if store.is_media_in_dataset(dataset["id"], media_id)
         ],
         "tags": _tags_by_category(media_id),
+        "blocked_tag_ids": sorted(store.blocked_tag_ids(media_id)),
         "tag_score": _tag_score_lines(str(media_id)),
         "captions": _captions(media_id),
     }
@@ -201,7 +205,13 @@ def _tags_by_category(media_id: int) -> list[dict]:
                 "tags": [],
             },
         )
-        group["tags"].append({"id": tag["id"], "name": tag["name"]})
+        group["tags"].append(
+            {
+                "id": tag["id"],
+                "name": tag["name"],
+                "locked": bool(tag["locked"]),
+            }
+        )
     return list(groups.values())
 
 

@@ -17,7 +17,7 @@ tag onto a category to move it there.
 | --- | --- |
 | **WD14 auto-tagger** | The `wd14` index step (EVA02-Large v3) writes Booru tags into the category configured in Settings |
 | **Folder mapping** | Import rules that turn a library's sub-folder structure into tags — see [Libraries](libraries.md) |
-| **Bulk edits** | Add or remove a tag across a whole library in one action |
+| **Bulk edits** | Add or remove a tag across a whole library in one action; the tag is then read-only elsewhere — see [Libraries](libraries.md#bulk-tags) |
 | **Import** | Bring in an existing tag list |
 | **By hand** | In any media's detail panel |
 

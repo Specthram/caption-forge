@@ -708,6 +708,7 @@ def tag_grounding(key: str, model_id: str) -> list[dict]:
             "name": tag["name"],
             "category": tag["category_name"],
             "color": tag["color"],
+            "locked": bool(tag["locked"]),
             "score": scores.get(tag["id"]),
         }
         for tag in store.tags_for_media(media_id)
@@ -764,13 +765,18 @@ def tag_heatmaps(key: str, model_id: str) -> list[dict]:
     return tags
 
 
-def remove_grounded_tag(key: str, tag_id: int) -> None:
-    """Detach a hallucinated tag from a media and drop its scores."""
+def remove_grounded_tag(key: str, tag_id: int) -> bool:
+    """Detach a hallucinated tag from a media and drop its scores.
+
+    Returns False, changing nothing, when a library manages the tag.
+    """
     media_id = _media_id(key)
     if media_id is None:
-        return
-    store.remove_tag_from_media(media_id, int(tag_id))
+        return True
+    if not store.remove_tag_from_media(media_id, int(tag_id)):
+        return False
     store.delete_tag_grounding(media_id, int(tag_id))
+    return True
 
 
 def run_integrity_review(dataset_ref, key: str, caption_type: str):
@@ -1041,7 +1047,12 @@ def _apply_accept(finding: dict, caption: str = None) -> None:
             finding["caption_before"], current, finding["caption_after"]
         )["text"]
     write_caption(
-        finding["dataset_id"], str(finding["media_id"]), caption_type, final
+        finding["dataset_id"],
+        str(finding["media_id"]),
+        caption_type,
+        final,
+        source="review",
+        message="review fix accepted",
     )
     store.decide_finding(
         finding["id"],
@@ -1079,6 +1090,8 @@ def undo_review_finding(finding_id: int) -> dict:
             str(finding["media_id"]),
             caption_type,
             text if text is not None else finding["caption_before"],
+            source="review",
+            message="review fix undone",
         )
     store.reopen_finding(finding_id)
     return store.get_finding(finding_id)
@@ -1151,6 +1164,8 @@ def write_caption(
     text: str,
     scope: str = "type",
     amend: bool = False,
+    source: str = "manual",
+    message: str = None,
 ) -> None:
     """Persist caption text for a media + type.
 
@@ -1160,6 +1175,9 @@ def write_caption(
     so a pause in typing never floods the history; its stale review,
     grounding and score children (all derived from the old text) are dropped.
     An explicit Save (``amend`` false) snapshots a fresh revision as before.
+    ``source`` / ``message`` record where the text came from — the badge and
+    the caption line the versions overlay reads back (see
+    :mod:`src.caption_versions`); a hand edit keeps the default "manual".
     The virtual :data:`TAGS_TYPE` is edited through the card's tag
     multiselect (which writes ``media_tag`` directly), not the caption box,
     so a write for it is a no-op here.
@@ -1172,12 +1190,22 @@ def write_caption(
     media_id = int(key)
     type_id = store.get_or_create_caption_type(caption_type)
     if amend:
-        revision_id = store.amend_caption(dataset_id, media_id, type_id, text)
+        revision_id = store.amend_caption(
+            dataset_id, media_id, type_id, text, source=source
+        )
         store.delete_caption_scores(revision_id)
         store.delete_caption_grounding(revision_id)
         store.delete_review(revision_id)
         return
-    store.save_caption(dataset_id, media_id, type_id, text, scope=scope)
+    store.save_caption(
+        dataset_id,
+        media_id,
+        type_id,
+        text,
+        scope=scope,
+        message=message,
+        source=source,
+    )
 
 
 def present_types(dataset_ref, key: str, types: list[str]) -> list[str]:

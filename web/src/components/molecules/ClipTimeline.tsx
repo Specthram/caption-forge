@@ -21,11 +21,15 @@ import { memo, useRef } from "react";
 import type { ClipRange } from "../../api/types";
 import { colors, font } from "../../design/tokens";
 import { shortTime, snapRange, snapTime, timecode } from "../../lib/clipFrames";
+import type { FrameRule } from "../../lib/clipFrames";
 
 /** Height of the two bars, and how many thumbnail cells the strip shows. */
 const OVERVIEW_H = 20;
 const STRIP_H = 70;
 const THUMBS = 10;
+
+/** Width of a trim handle, in pixels. */
+const HANDLE_W = 9;
 
 /** Shortest window the strip can zoom into, in seconds. */
 const MIN_WINDOW = 0.4;
@@ -52,7 +56,7 @@ interface TimelineProps {
   mediaId: number;
   duration: number;
   fps: number;
-  mod: number;
+  rule: FrameRule;
   range: ClipRange;
   playhead: number;
   win: TimelineWindow;
@@ -79,7 +83,7 @@ function pct(time: number, start: number, span: number) {
 }
 
 export function ClipTimeline(props: TimelineProps) {
-  const { duration, fps, mod, range, playhead, win, onScrub, onRange } = props;
+  const { duration, fps, rule, range, playhead, win, onScrub, onRange } = props;
   const overviewRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
 
@@ -146,21 +150,42 @@ export function ClipTimeline(props: TimelineProps) {
   };
 
   /**
-   * Drag a handle: trim, keeping the *other* bound fixed.
+   * Drag a handle: trim, keeping the in point where the user put it.
    *
-   * The dragged bound is the one `snapRange` is allowed to move, so the
-   * segment lands on a valid frame count without the handle jumping away
-   * from the cursor.
+   * A segment only holds `mod * n + base` frames, so one of the two bounds has
+   * to absorb that rule — and it is always the out point, whichever handle is
+   * in hand. Dragging OUT therefore never touches the in frame: it lands on
+   * the valid count nearest the cursor. Dragging IN pins it under the cursor
+   * and re-derives the out point. A start frame chosen deliberately is what
+   * the whole edit hangs on; it may only move when it is the one being
+   * dragged.
    */
   const onHandleDown = (event: React.MouseEvent, edge: "in" | "out") => {
     event.preventDefault();
     event.stopPropagation();
+    const frame = 1 / fps;
     const trim = (clientX: number) => {
+      // Clamped so a handle dragged past its opposite shrinks the segment to
+      // one frame instead of flipping the range inside out.
       const time = timeAt(clientX);
       const next =
         edge === "in"
-          ? snapRange(time, range.end, fps, mod, "start", duration)
-          : snapRange(range.start, time, fps, mod, "end", duration);
+          ? snapRange(
+              Math.min(time, range.end - frame),
+              range.end,
+              fps,
+              rule,
+              "end",
+              duration,
+            )
+          : snapRange(
+              range.start,
+              Math.max(time, range.start + frame),
+              fps,
+              rule,
+              "end",
+              duration,
+            );
       onRange(next);
     };
     trim(event.clientX);
@@ -264,7 +289,15 @@ function Playhead({
   );
 }
 
-/** IN / OUT grab handle of the segment. */
+/**
+ * IN / OUT grab handle of the segment.
+ *
+ * Each handle sits *outside* its bound so it never covers the segment, which
+ * would put it out of reach at either end of the strip — the in point of a
+ * segment starting at 00:00 is exactly the case the editor has to support.
+ * The offsets are therefore clamped to the strip, so a handle pinned to an
+ * edge folds inwards and stays grabbable.
+ */
 function Handle({
   pctLeft,
   edge,
@@ -283,9 +316,11 @@ function Handle({
         position: "absolute",
         top: 0,
         bottom: 0,
-        left: `${pctLeft}%`,
-        marginLeft: edge === "in" ? -9 : 0,
-        width: 9,
+        left:
+          edge === "in"
+            ? `max(0px, calc(${pctLeft}% - ${HANDLE_W}px))`
+            : `min(calc(100% - ${HANDLE_W}px), ${pctLeft}%)`,
+        width: HANDLE_W,
         background: colors.clip,
         color: colors.onClip,
         fontSize: 8,

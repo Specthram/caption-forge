@@ -76,6 +76,15 @@ def neighbors(body: AutobuildNeighborsBody) -> dict:
     return engine.neighbors(body)
 
 
+@router.get("/media-name/{media_id}")
+def media_name(media_id: int) -> dict:
+    """Return the name of a hovered map candidate (sent without one)."""
+    name = engine.media_name(media_id)
+    if name is None:
+        raise HTTPException(status_code=404, detail="media not found")
+    return {"name": name}
+
+
 @router.post("/release")
 def release() -> dict:
     """Unload the SigLIP checkpoint the semantic search kept resident."""

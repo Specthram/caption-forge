@@ -40,6 +40,7 @@ import { MediaDetailPanel } from "../components/organisms/MediaDetailPanel";
 import { QualityReportTab } from "../components/organisms/QualityReportTab";
 import { CaptionScoreReportTab } from "../components/organisms/CaptionScoreReportTab";
 import { LivingDatasetUpgrades } from "../components/organisms/UpgradesOverlay";
+import { VideoFpsBulkBar } from "../components/organisms/VideoFpsBulkBar";
 
 const PAGE = 60;
 
@@ -523,6 +524,8 @@ export function DatasetsView() {
                 deployResolution={active.deploy_resolution}
               />
             )}
+
+            {tab === "media" && <VideoFpsBulkBar datasetId={active.id} />}
 
             {tab === "media" && (
               <div style={{ flex: 1, minHeight: 0, display: "flex" }}>

@@ -65,6 +65,10 @@ They are materialised by ffmpeg at deploy time, never before.
 
 The **Target fps — all videos** bar above the grid puts every video of the
 dataset on one profile in a single action, instead of walking clip by clip.
+Wan and LTX carry their own frame rule; **Custom** adds the rate and the
+`step × n + offset` rule boxes (`17n+5`), written onto every video — each
+video then opens its alias editor on that grid, and can still be changed
+individually.
 A segment asking for more frames per second than its source can give is
 reported and excluded at deploy time rather than silently resampled.
 

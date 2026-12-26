@@ -596,6 +596,18 @@ def _canonical_tag(rows, reserved_category_id):
     return (outside or rows)[0]
 
 
+def _repoint_library_rules(conn, old_tag_id: int, new_tag_id: int) -> None:
+    """Hand a merged tag's library rules over to the surviving tag.
+
+    A library already ruling on the surviving tag keeps that rule; the
+    leftover row goes with the merged tag (``ON DELETE CASCADE``).
+    """
+    conn.execute(
+        "UPDATE OR IGNORE library_tag_rule SET tag_id = ? WHERE tag_id = ?",
+        (new_tag_id, old_tag_id),
+    )
+
+
 def dedupe_tags(reserved_category_id=None) -> list[dict]:
     """Merge tags duplicated by name across categories into one canonical row.
 
@@ -645,6 +657,7 @@ def dedupe_tags(reserved_category_id=None) -> list[dict]:
                         "WHERE tag_id = ?",
                         (keep["id"], dup),
                     )
+                    _repoint_library_rules(conn, dup, keep["id"])
                     conn.execute("DELETE FROM tag WHERE id = ?", (dup,))
                 report.append(
                     {
@@ -709,6 +722,7 @@ def move_tag(tag_id: int, category_id: int) -> int:
                     "WHERE tag_id = ?",
                     (kept, tag_id),
                 )
+                _repoint_library_rules(conn, tag_id, kept)
                 conn.execute("DELETE FROM tag WHERE id = ?", (tag_id,))
     # The tag left its old category, which may have been the holding pen.
     prune_uncategorized_if_empty()
@@ -737,7 +751,26 @@ def rename_tag(tag_id: int, new_name: str) -> None:
         ) from exc
 
 
-def add_tag_to_media(media_id: int, tag_id: int, source: str = None) -> None:
+def _library_rules(conn, media_id: int, mode: str) -> set:
+    """Return the tag ids a media's libraries hold under ``mode``."""
+    return {
+        row["tag_id"]
+        for row in conn.execute(
+            "SELECT DISTINCT r.tag_id AS tag_id FROM library_tag_rule r "
+            "JOIN media_file mf ON mf.library_id = r.library_id "
+            "WHERE mf.media_id = ? AND r.mode = ?",
+            (media_id, mode),
+        ).fetchall()
+    }
+
+
+def blocked_tag_ids(media_id: int) -> set:
+    """Return the tags a library removed, so the media may not take them."""
+    with closing(db.connect()) as conn:
+        return _library_rules(conn, media_id, "remove")
+
+
+def add_tag_to_media(media_id: int, tag_id: int, source: str = None) -> bool:
     """Attach a tag to a media (idempotent), recording its provenance.
 
     ``source`` is ``'library'`` for a Libraries "Bulk tags" push and NULL
@@ -745,8 +778,16 @@ def add_tag_to_media(media_id: int, tag_id: int, source: str = None) -> None:
     promotes an existing ``'library'`` link to NULL — a media the tagger (or
     the user) touches individually then counts as tagged — while a
     ``'library'`` add never downgrades an existing per-media link.
+
+    Returns
+    -------
+    bool
+        False when nothing was written because one of the media's libraries
+        removed this tag (see :func:`remove_tags_from_library`).
     """
     with closing(db.connect()) as conn:
+        if tag_id in _library_rules(conn, media_id, "remove"):
+            return False
         with conn:
             if source == "library":
                 conn.execute(
@@ -761,15 +802,94 @@ def add_tag_to_media(media_id: int, tag_id: int, source: str = None) -> None:
                     "DO UPDATE SET source = NULL",
                     (media_id, tag_id),
                 )
+    return True
 
 
-def remove_tag_from_media(media_id: int, tag_id: int) -> None:
-    """Detach a tag from a media (the tag itself is kept)."""
+def remove_tag_from_media(media_id: int, tag_id: int) -> bool:
+    """Detach a tag from a media (the tag itself is kept).
+
+    Returns
+    -------
+    bool
+        False when nothing was removed because one of the media's libraries
+        added this tag (see :func:`add_tags_to_library`).
+    """
     with closing(db.connect()) as conn:
+        if tag_id in _library_rules(conn, media_id, "add"):
+            return False
         with conn:
             conn.execute(
                 "DELETE FROM media_tag WHERE media_id = ? AND tag_id = ?",
                 (media_id, tag_id),
+            )
+    return True
+
+
+def _set_library_rules(conn, library_id, tag_ids, mode: str) -> None:
+    """Record tags as added/removed by a library (``None`` = by all)."""
+    scope = "1" if library_id is None else "id = ?"
+    params = () if library_id is None else (library_id,)
+    for tag_id in tag_ids:
+        conn.execute(
+            "INSERT OR REPLACE INTO library_tag_rule "
+            "(library_id, tag_id, mode) "
+            f"SELECT id, ?, ? FROM library WHERE {scope}",
+            (tag_id, mode, *params),
+        )
+
+
+def library_tag_rules(library_id: int) -> list:
+    """Return the tags a library manages.
+
+    Returns
+    -------
+    list of sqlite3.Row
+        Rows with ``id``, ``name``, ``color`` and ``mode`` (``'add'`` or
+        ``'remove'``), ordered by tag name.
+    """
+    return _query_all(
+        "SELECT t.id AS id, t.name AS name, c.color AS color, "
+        "r.mode AS mode FROM library_tag_rule r "
+        "JOIN tag t ON t.id = r.tag_id "
+        "JOIN tag_category c ON c.id = t.category_id "
+        "WHERE r.library_id = ? ORDER BY t.name",
+        (library_id,),
+    )
+
+
+def release_library_tag(library_id: int, tag_id: int) -> None:
+    """Stop managing a tag from a library, leaving its media as they are."""
+    _write(
+        "DELETE FROM library_tag_rule WHERE library_id = ? AND tag_id = ?",
+        (library_id, tag_id),
+    )
+
+
+def apply_library_tag_rules(library_id: int) -> None:
+    """Re-apply the managed tags of a library and its sub-libraries.
+
+    Run at the end of a scan, so files that just joined the library follow
+    the same rules as the media the bulk action reached.
+    """
+    members = (
+        "FROM library_tag_rule r "
+        "JOIN library l ON l.id = r.library_id "
+        "JOIN media_file mf ON mf.library_id = l.id "
+        "JOIN media m ON m.id = mf.media_id "
+        "WHERE m.deleted_at IS NULL AND r.mode = ? "
+        "AND (l.id = ? OR l.parent_library_id = ?)"
+    )
+    with closing(db.connect()) as conn:
+        with conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO media_tag (media_id, tag_id, source) "
+                f"SELECT DISTINCT mf.media_id, r.tag_id, 'library' {members}",
+                ("add", library_id, library_id),
+            )
+            conn.execute(
+                "DELETE FROM media_tag WHERE (media_id, tag_id) IN "
+                f"(SELECT mf.media_id, r.tag_id {members})",
+                ("remove", library_id, library_id),
             )
 
 
@@ -778,9 +898,9 @@ def add_tags_to_library(library_id, tag_ids) -> int:
 
     The Libraries tab's "add to all media" bulk action: each tag is linked
     to every media that has a file in the library (the same membership as
-    :func:`count_media_in_library`). Existing links are left untouched and
-    each media's tags stay individually editable afterwards — these are
-    plain ``media_tag`` rows, not a persisted library setting.
+    :func:`count_media_in_library`). Existing links are left untouched.
+    The library then manages the tag: it cannot be detached from a single
+    media until :func:`release_library_tag`.
 
     Parameters
     ----------
@@ -816,6 +936,7 @@ def add_tags_to_library(library_id, tag_ids) -> int:
                     params,
                 )
                 added += cursor.rowcount
+            _set_library_rules(conn, library_id, ids, "add")
     return added
 
 
@@ -826,7 +947,8 @@ def remove_tags_from_library(library_id, tag_ids) -> int:
     each tag is unlinked from every media that has a file in the library
     (or, when ``library_id`` is ``None``, in any library). The tags
     themselves — and, in the per-library case, their links to media of other
-    libraries — are kept.
+    libraries — are kept. The library then manages the tag: it cannot be
+    attached to a single media until :func:`release_library_tag`.
 
     Parameters
     ----------
@@ -857,6 +979,7 @@ def remove_tags_from_library(library_id, tag_ids) -> int:
                 "WHERE m.deleted_at IS NULL" + scope + ")",
                 params,
             )
+            _set_library_rules(conn, library_id, ids, "remove")
             return cursor.rowcount
 
 
@@ -866,12 +989,17 @@ def tags_for_media(media_id: int) -> list:
     Returns
     -------
     list of sqlite3.Row
-        Rows with ``id``, ``name``, ``category_id``, ``category_name`` and
-        ``color``, ordered by category name then tag name.
+        Rows with ``id``, ``name``, ``category_id``, ``category_name``,
+        ``color`` and ``locked`` (1 when a library added the tag, making it
+        read-only here), ordered by category name then tag name.
     """
     return _query_all(
         "SELECT t.id AS id, t.name AS name, t.category_id AS category_id, "
-        "c.name AS category_name, c.color AS color "
+        "c.name AS category_name, c.color AS color, "
+        "EXISTS (SELECT 1 FROM library_tag_rule r "
+        "JOIN media_file mf ON mf.library_id = r.library_id "
+        "WHERE r.tag_id = t.id AND r.mode = 'add' "
+        "AND mf.media_id = mt.media_id) AS locked "
         "FROM media_tag mt "
         "JOIN tag t ON t.id = mt.tag_id "
         "JOIN tag_category c ON c.id = t.category_id "
@@ -883,8 +1011,9 @@ def tags_for_media(media_id: int) -> list:
 def tags_for_media_bulk(media_ids) -> dict:
     """Return the tags of many media in one query.
 
-    Same rows and per-media order as :func:`tags_for_media`; one round-trip
-    for a whole grid page instead of a query per card.
+    Same per-media order as :func:`tags_for_media` (rows carry no
+    ``locked``); one round-trip for a whole grid page instead of a query per
+    card.
 
     Returns
     -------

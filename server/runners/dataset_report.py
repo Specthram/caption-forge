@@ -14,9 +14,11 @@ are dropped (see :func:`src.sqlite_store.reconcile_resolutions`).
 
 import logging
 import time
+from contextlib import closing
 from dataclasses import dataclass
 
 from server.jobs import Progress
+from server.runners.embedding import embed_rows
 from src import config, dataset_quality, depth_embeddings, embeddings
 from src import hue_bucket, image_stats, quality
 from src import sqlite_store as store
@@ -103,6 +105,17 @@ def _try(work, label: str, row: dict) -> None:
     _try_value(work, label, row)
 
 
+def _log_unembedded(row: dict, error) -> None:
+    """Log a media left without a vector; a missing file goes unmentioned."""
+    if error is not None:
+        log.warning(
+            "embedding failed on media %s (%s); skipping",
+            row["id"],
+            row["eff_path"],
+            exc_info=error,
+        )
+
+
 def _embed_stage(spec, progress: Progress, total: int, done: int) -> int:
     """Embed every dataset image DINOv2 has not seen yet."""
     if dataset_quality.EMBEDDING_SCORER not in spec.scorers:
@@ -115,21 +128,17 @@ def _embed_stage(spec, progress: Progress, total: int, done: int) -> int:
     stage = f"Embedding {len(rows)} media with DINOv2…"
     embeddings.load_model()
     try:
-        for row in rows:
-            if row["eff_path"]:
-                _try(
-                    lambda r=row: store.upsert_media_embedding(
-                        r["id"],
-                        embeddings.MODEL_ID,
-                        embeddings.vector_to_blob(
-                            embeddings.embed_image(r["eff_path"])
-                        ),
-                    ),
-                    "embedding",
-                    row,
-                )
-            done += 1
-            progress(done=done, total=total, sub=stage)
+        with closing(
+            embed_rows(
+                rows,
+                embeddings.MODEL_ID,
+                embeddings.embed_images,
+                _log_unembedded,
+            )
+        ) as batches:
+            for processed, _ in batches:
+                done += processed
+                progress(done=done, total=total, sub=stage)
     finally:
         embeddings.unload_model()
     return done

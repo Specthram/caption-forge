@@ -6,13 +6,14 @@ disk holds, and a dataset must not appear on the list until it is added.
 """
 
 import io
+import os
 import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from src import deploy
+from src import caption_versions, deploy
 from src import sqlite_store as store
 from src import storage
 
@@ -262,6 +263,213 @@ class TestTheArchive:
             "/api/deploy/zip", params={"dataset_id": empty}
         )
         assert response.status_code == 400
+
+
+class TestSyncFromDestination:
+    """A sidecar edited in the folders is taken back as the latest caption."""
+
+    @staticmethod
+    def _sidecar(scenario):
+        """Return the one ``.txt`` a synced kohya folder holds."""
+        (path,) = (scenario["root"] / "1_alpha").glob("*.txt")
+        return path
+
+    @staticmethod
+    def _back(test_client, dataset_id: int, caption_type: str = "txt"):
+        """Post the reverse sync and return the raw response."""
+        return test_client.post(
+            "/api/deploy/from-destination",
+            json={"dataset_id": dataset_id},
+            params={"caption_type": caption_type},
+        )
+
+    def _deployed(self, test_client, scenario):
+        """Add + sync the dataset; return its sidecar path."""
+        dataset_id = scenario["dataset_id"]
+        test_client.post("/api/deploy/add", json={"dataset_id": dataset_id})
+        _sync(test_client, dataset_id)
+        return self._sidecar(scenario)
+
+    def test_an_edited_sidecar_becomes_the_latest_version(self, client):
+        """The body (prefix and final newline dropped) is a new head, kept."""
+        test_client, scenario = client
+        dataset_id = scenario["dataset_id"]
+        key = str(scenario["media_id"])
+        store.add_triggerword_to_dataset(dataset_id, "zed")
+        sidecar = self._deployed(test_client, scenario)
+        assert sidecar.read_text(encoding="utf-8") == "zed. a cat"
+
+        sidecar.write_text("zed. a black cat\n", encoding="utf-8")
+        result = self._back(test_client, dataset_id).json()
+        assert {
+            name: result[name]
+            for name in ("updated", "unchanged", "missing", "empty")
+        } == {"updated": 1, "unchanged": 0, "missing": 0, "empty": 0}
+        assert result["remaining"] == {"missing": 0, "stale": 0, "pruned": 0}
+        assert storage.read_caption(dataset_id, key, "txt") == "a black cat"
+        newest = caption_versions.tree(dataset_id, key, "txt")["nodes"][0]
+        assert newest["source"] == "deploy"
+        assert newest["is_head"] is True
+
+        # The file is put back in the exact form a sync writes, so the
+        # dataset reads as synced — not stale over a trailing newline.
+        assert sidecar.read_text(encoding="utf-8") == "zed. a black cat"
+        assert _status(test_client, dataset_id) == "green"
+
+        # The next sync keeps the edit: it was taken back, not overwritten.
+        _sync(test_client, dataset_id)
+        assert sidecar.read_text(encoding="utf-8") == "zed. a black cat"
+        assert self._back(test_client, dataset_id).json()["updated"] == 0
+
+    def test_an_untouched_sidecar_writes_nothing(self, client):
+        """A caption the folder agrees with costs no revision."""
+        test_client, scenario = client
+        self._deployed(test_client, scenario)
+        key = str(scenario["media_id"])
+        result = self._back(test_client, scenario["dataset_id"]).json()
+        assert (result["updated"], result["unchanged"]) == (0, 1)
+        tree = caption_versions.tree(scenario["dataset_id"], key, "txt")
+        assert tree["versions"] == 1
+
+    def test_an_editor_s_leftovers_are_cleaned_up(self, client):
+        """A final newline alone is no edit, but it must not read as stale."""
+        test_client, scenario = client
+        sidecar = self._deployed(test_client, scenario)
+        sidecar.write_text("a cat\n", encoding="utf-8")
+        assert _status(test_client, scenario["dataset_id"]) == "orange"
+        result = self._back(test_client, scenario["dataset_id"]).json()
+        assert (result["updated"], result["unchanged"]) == (0, 1)
+        assert sidecar.read_text(encoding="utf-8") == "a cat"
+        assert _status(test_client, scenario["dataset_id"]) == "green"
+
+    def test_a_blanked_sidecar_never_wipes_the_caption(self, client):
+        """An emptied file is counted and ignored."""
+        test_client, scenario = client
+        sidecar = self._deployed(test_client, scenario)
+        sidecar.write_text("\n", encoding="utf-8")
+        result = self._back(test_client, scenario["dataset_id"]).json()
+        assert (result["updated"], result["empty"]) == (0, 1)
+        key = str(scenario["media_id"])
+        assert storage.read_caption(scenario["dataset_id"], key, "txt") == (
+            "a cat"
+        )
+
+    def test_a_missing_sidecar_is_reported(self, client):
+        """A dataset never synced has nothing to take back."""
+        test_client, scenario = client
+        result = self._back(test_client, scenario["dataset_id"]).json()
+        assert (result["updated"], result["missing"]) == (0, 1)
+
+    def test_a_pinned_dataset_keeps_the_edit_to_itself(self, client):
+        """A frozen dataset builds on its own revision and stays pinned."""
+        test_client, scenario = client
+        dataset_id = scenario["dataset_id"]
+        key = str(scenario["media_id"])
+        storage.write_caption(
+            dataset_id, key, "txt", "pinned", scope="dataset"
+        )
+        other = store.create_dataset("beta")
+        store.add_media_to_dataset(other, scenario["media_id"])
+        sidecar = self._deployed(test_client, scenario)
+        assert sidecar.read_text(encoding="utf-8") == "pinned"
+
+        sidecar.write_text("pinned, edited", encoding="utf-8")
+        assert self._back(test_client, dataset_id).json()["updated"] == 1
+        assert storage.read_caption(dataset_id, key, "txt") == "pinned, edited"
+        assert storage.read_caption(other, key, "txt") == "a cat"
+        _sync(test_client, dataset_id)
+        assert sidecar.read_text(encoding="utf-8") == "pinned, edited"
+
+    def test_the_newest_copy_wins(self, client):
+        """Flat copies of one media: the most recently edited file is taken."""
+        test_client, scenario = client
+        dataset_id = scenario["dataset_id"]
+        store.set_media_repeats_bulk(dataset_id, {scenario["media_id"]: 2})
+        test_client.post("/api/deploy/add", json={"dataset_id": dataset_id})
+        test_client.put(
+            "/api/deploy/target",
+            json={"dataset_id": dataset_id, "layout": "copies"},
+        )
+        _sync(test_client, dataset_id)
+        first, second = sorted((scenario["root"] / "alpha").glob("*.txt"))
+        first.write_text("older edit", encoding="utf-8")
+        second.write_text("newer edit", encoding="utf-8")
+        os.utime(first, (1, 1))
+        result = self._back(test_client, dataset_id).json()
+        assert result["updated"] == 1
+        key = str(scenario["media_id"])
+        assert storage.read_caption(dataset_id, key, "txt") == "newer edit"
+        # The older copy is brought in line with the one that won.
+        assert first.read_text(encoding="utf-8") == "newer edit"
+        assert _status(test_client, dataset_id) == "green"
+
+    def test_what_a_sync_still_has_to_do_is_reported(self, client):
+        """A vanished image is not the sidecars' business — but it is said."""
+        test_client, scenario = client
+        self._deployed(test_client, scenario)
+        (image,) = (scenario["root"] / "1_alpha").glob("*.png")
+        image.unlink()
+        result = self._back(test_client, scenario["dataset_id"]).json()
+        assert result["remaining"]["missing"] == 1
+        assert _status(test_client, scenario["dataset_id"]) == "orange"
+
+    def test_the_workspace_caption_body_is_the_tiles_too(self, client):
+        """No body on the target: tile, sync and reverse sync share one."""
+        test_client, scenario = client
+        dataset_id = scenario["dataset_id"]
+        key = str(scenario["media_id"])
+        storage.write_caption(dataset_id, key, "caption", "a long caption")
+        test_client.post("/api/deploy/add", json={"dataset_id": dataset_id})
+        params = {"dataset_id": dataset_id, "caption_type": "caption"}
+        job = test_client.post(
+            "/api/deploy/dataset",
+            json={"dataset_id": dataset_id},
+            params={"caption_type": "caption"},
+        ).json()["job_id"]
+        for _ in range(400):
+            body = test_client.get(f"/api/jobs/{job}/result").json()
+            if body["state"] in ("done", "error", "stopped"):
+                break
+        sidecar = self._sidecar(scenario)
+        assert sidecar.read_text(encoding="utf-8") == "a long caption"
+        state = test_client.get("/api/deploy/state", params=params).json()
+        assert state["status"] == "green"
+        assert state["caption_type"] == "caption"
+
+        sidecar.write_text("a long caption, edited\n", encoding="utf-8")
+        assert (
+            self._back(test_client, dataset_id, "caption").json()["updated"]
+            == 1
+        )
+        state = test_client.get("/api/deploy/state", params=params).json()
+        assert state["status"] == "green"
+        assert storage.read_caption(dataset_id, key, "caption") == (
+            "a long caption, edited"
+        )
+        assert storage.read_caption(dataset_id, key, "txt") == "a cat"
+
+    def test_the_tags_body_is_refused(self, client):
+        """Tags have no revision to append to."""
+        test_client, scenario = client
+        response = self._back(test_client, scenario["dataset_id"], "tags")
+        assert response.status_code == 400
+
+    def test_the_run_is_logged(self, client):
+        """The panel's history says what was taken back."""
+        test_client, scenario = client
+        self._deployed(test_client, scenario)
+        self._back(test_client, scenario["dataset_id"])
+        runs = test_client.get(
+            "/api/deploy/target", params={"dataset_id": scenario["dataset_id"]}
+        ).json()["runs"]
+        assert "sync from destination" in runs[0]["summary"]
+
+
+def _status(test_client, dataset_id: int) -> str:
+    """Return a dataset's live sync state (green / orange / red …)."""
+    return test_client.get(
+        "/api/deploy/state", params={"dataset_id": dataset_id}
+    ).json()["status"]
 
 
 def _zip_names(test_client, dataset_id: int) -> list:

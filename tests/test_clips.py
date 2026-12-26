@@ -5,6 +5,9 @@ command. Nothing here spawns a process, so the suite passes on a machine
 without ffmpeg installed.
 """
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from src import clips
@@ -48,6 +51,20 @@ class TestFrameGrid:
         assert span["end"] == 7.0
         assert clips.frames_between(span["start"], span["end"], 16.0) == 81
 
+    @pytest.mark.parametrize("offset", [0, 1, 2, 3])
+    def test_snap_keeps_the_held_bound_on_its_own_frame(self, offset):
+        """Any frame can be an in point, not only every ``mod``-th one."""
+        start = 2.0 + offset / 16.0
+        span = clips.snap_range(start, start + 5.0, 16.0, 4)
+
+        assert span["start"] == pytest.approx(start, abs=1e-3)
+
+    def test_snap_puts_an_off_grid_bound_on_the_nearest_frame(self):
+        """A bound between two frames is pulled onto the closer one."""
+        span = clips.snap_range(2.13, 7.0, 16.0, 4)
+
+        assert span["start"] == pytest.approx(34 / 16.0, abs=1e-3)
+
     def test_snap_never_spills_past_the_source(self):
         """A segment at the tail shrinks by one step instead of overflowing."""
         span = clips.snap_range(9.0, 10.5, 16.0, 4, duration=10.0)
@@ -70,6 +87,53 @@ class TestFrameGrid:
         """The counter is green only on ``fps * n + 1``."""
         assert clips.is_whole_second(frames, fps) is expected
 
+    @pytest.mark.parametrize(
+        "count,expected",
+        [(50, 56), (30, 22), (22, 22), (5, 5), (0, 5), (-9, 5), (39, 39)],
+    )
+    def test_valid_frames_honours_an_offset(self, count, expected):
+        """``17n+5``: the nearest count, never below the offset itself."""
+        assert clips.valid_frames(count, 17, 5) == expected
+
+    @pytest.mark.parametrize("start", [0.0, 2.0, 3.25])
+    def test_snap_lands_on_an_offset_rule(self, start):
+        """A ``17n+5`` segment at 24 fps holds ``17n+5`` frames."""
+        span = clips.snap_range(start, start + 6.0, 24.0, 17, base=5)
+
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+        assert frames >= 5
+
+    def test_snap_with_an_offset_never_spills_past_the_source(self):
+        """The tail shrinks by whole steps of the rule, not of ``4n+1``."""
+        span = clips.snap_range(8.0, 10.0, 24.0, 17, duration=10.0, base=5)
+
+        assert span["end"] <= 10.0
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+
+    @pytest.mark.parametrize("start", [9.5, 9.9, 9.99])
+    def test_snap_near_the_end_slides_back(self, start):
+        """No room left for the 5 frames of ``17n+5``: the in point moves."""
+        span = clips.snap_range(start, 10.0, 24.0, 17, duration=10.0, base=5)
+
+        assert span["end"] <= 10.0
+        assert clips.frames_between(span["start"], span["end"], 24.0) == 5
+
+    def test_snap_never_outgrows_a_source_too_short_for_the_rule(self):
+        """A source under the shortest valid count is taken whole."""
+        span = clips.snap_range(0.0, 1.0, 24.0, 17, duration=1.0, base=60)
+
+        assert span == {"start": 0.0, "end": 1.0}
+
+    def test_snap_holding_the_out_point_keeps_the_offset(self):
+        """Dragging the out point re-places the in point on ``17n+5``."""
+        span = clips.snap_range(2.0, 7.0, 24.0, 17, anchor="start", base=5)
+
+        assert span["end"] == 7.0
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+
 
 class TestProfiles:
     """The Wan / LTX / custom presets and the fps chips beside them."""
@@ -80,6 +144,30 @@ class TestProfiles:
         assert clips.frame_mod("wan") == 4
         assert clips.profile("ltx")["fps"] == 24.0
         assert clips.frame_mod("ltx") == 8
+
+    def test_the_presets_carry_a_unit_offset(self):
+        """Wan and LTX are ``mod * n + 1``; the rule is not editable."""
+        assert clips.frame_rule("wan", 17, 5) == (4, 1)
+        assert clips.frame_rule("ltx", 17, 5) == (8, 1)
+
+    def test_custom_takes_the_typed_rule(self):
+        """``17n+5`` for a trainer that asks for it, free without one."""
+        assert clips.frame_rule("custom", 17, 5) == (17, 5)
+        assert clips.frame_rule("custom") == (1, 1)
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ((24, 1), (24, 1)),
+            ((0, 0), (1, 1)),
+            ((-3, -7), (1, 1)),
+            (("x", None), (1, 1)),
+            ((99_999, 99_999), (clips.MAX_RULE_TERM, clips.MAX_RULE_TERM)),
+        ],
+    )
+    def test_a_rule_is_clamped_to_whole_positive_terms(self, raw, expected):
+        """A typo never yields a rule that cannot hold a frame."""
+        assert clips.normalize_rule(*raw) == expected
 
     def test_an_unknown_mode_falls_back_to_wan(self):
         """A bogus profile never leaves the caller without a grid."""
@@ -268,3 +356,73 @@ class TestBinaryLookup:
         monkeypatch.setattr(clips.shutil, "which", lambda name: f"/bin/{name}")
 
         assert clips.binary("ffprobe") == "/bin/ffprobe"
+
+
+class TestProbeGeometry:
+    """What a probe calls a source's size."""
+
+    @staticmethod
+    def _probe(monkeypatch, tmp_path, video: dict) -> dict:
+        """Probe a fake source whose ffprobe reports one video stream."""
+        source = tmp_path / "clip.mp4"
+        source.write_text("", encoding="utf-8")
+        stream = {
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "avg_frame_rate": "30/1",
+            "duration": "12.0",
+            **video,
+        }
+        payload = json.dumps({"streams": [stream]})
+        monkeypatch.setattr(clips, "binary", lambda name: f"/bin/{name}")
+        monkeypatch.setattr(
+            clips.subprocess,
+            "run",
+            lambda *a, **k: SimpleNamespace(stdout=payload),
+        )
+        return clips.probe(source)
+
+    def test_a_plain_source_keeps_its_coded_size(self, tmp_path, monkeypatch):
+        """Nothing to correct: the coded frame is what is displayed."""
+        info = self._probe(monkeypatch, tmp_path, {})
+
+        assert (info["width"], info["height"]) == (1920, 1080)
+
+    def test_a_rotated_source_reports_its_displayed_size(
+        self, tmp_path, monkeypatch
+    ):
+        """A phone clip is shown upright, so the editor must frame it so."""
+        info = self._probe(
+            monkeypatch, tmp_path, {"side_data_list": [{"rotation": -90}]}
+        )
+
+        assert (info["width"], info["height"]) == (1080, 1920)
+
+    def test_a_legacy_rotate_tag_is_honoured_too(self, tmp_path, monkeypatch):
+        """Older containers carry the angle as a stream tag."""
+        info = self._probe(monkeypatch, tmp_path, {"tags": {"rotate": "270"}})
+
+        assert (info["width"], info["height"]) == (1080, 1920)
+
+    def test_an_anamorphic_source_is_widened_by_its_sample_ratio(
+        self, tmp_path, monkeypatch
+    ):
+        """Non-square pixels: 720x480 at 4:3 SAR is displayed 960x480."""
+        info = self._probe(
+            monkeypatch,
+            tmp_path,
+            {"width": 720, "height": 480, "sample_aspect_ratio": "4:3"},
+        )
+
+        assert (info["width"], info["height"]) == (960, 480)
+
+    def test_an_unknown_sample_ratio_changes_nothing(
+        self, tmp_path, monkeypatch
+    ):
+        """``0:1`` means "not specified", not "collapse the picture"."""
+        info = self._probe(
+            monkeypatch, tmp_path, {"sample_aspect_ratio": "0:1"}
+        )
+
+        assert (info["width"], info["height"]) == (1920, 1080)

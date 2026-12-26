@@ -6,9 +6,12 @@ Starlette's :class:`~starlette.responses.FileResponse` handles HTTP Range
 requests, so video scrubbing and large-image zoom stream correctly.
 """
 
-from fastapi import APIRouter, HTTPException
+import os
+
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
+from server.thumbs import version_of
 from src import clips, index_steps, settings, thumbnails, watermark
 from src.media import is_video_file
 from src.sqlite_store import clips as clips_store
@@ -16,9 +19,37 @@ from src.sqlite_store import media as media_store
 
 router = APIRouter(prefix="/api/media", tags=["media"])
 
+# For a URL naming the exact pixels it serves (see server.thumbs).
+_CACHE_FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
+
+
+def _thumbnail_response(request: Request, path, is_current: bool) -> Response:
+    """Return a thumbnail, or an empty 304 when the browser holds it.
+
+    ``is_current`` marks a request whose version matches the served pixels:
+    only that answer may be cached for good. Any other keeps the browser's
+    default policy.
+    """
+    response = FileResponse(
+        str(path),
+        stat_result=os.stat(path),
+        headers=_CACHE_FOREVER if is_current else None,
+    )
+    if request.headers.get("if-none-match") != response.headers["etag"]:
+        return response
+    kept = ("etag", "last-modified", "cache-control")
+    return Response(
+        status_code=304,
+        headers={
+            name: response.headers[name]
+            for name in kept
+            if name in response.headers
+        },
+    )
+
 
 @router.get("/{media_id}/thumb")
-def get_thumbnail(media_id: int) -> FileResponse:
+def get_thumbnail(media_id: int, request: Request, v: str = "") -> Response:
     """Return the media's cached 512px thumbnail, generating it if needed.
 
     A watermark-patched media is thumbnailed from its *composited* image
@@ -27,6 +58,9 @@ def get_thumbnail(media_id: int) -> FileResponse:
     When the "thumbs" index step is off, an unpatched image is served straight
     from disk; a composited one still gets a thumbnail so the patch is
     visible. A video always gets its cached first frame.
+
+    ``v`` is the version the grids put in the URL (see
+    :mod:`server.thumbs`); a stale one is served, but not cached for good.
     """
     row = media_store.get_media(media_id)
     if row is None:
@@ -34,16 +68,18 @@ def get_thumbnail(media_id: int) -> FileResponse:
     source, composed_sha = watermark.display_source(media_id)
     if source is None:
         raise HTTPException(status_code=404, detail="file missing on disk")
+    is_current = v == version_of(row["sha256"], composed_sha)
     clipped = _clip_thumbnail(media_id, source, row["sha256"])
     if clipped is not None:
-        return FileResponse(str(clipped))
+        return _thumbnail_response(request, clipped, is_current)
     thumbs_off = not settings.is_index_step_enabled(index_steps.THUMBS)
     if thumbs_off and composed_sha is None and not is_video_file(source):
-        return FileResponse(str(source))
+        # The user's own file, which may be edited in place at any time.
+        return _thumbnail_response(request, source, False)
     path = thumbnails.ensure_thumbnail(source, composed_sha or row["sha256"])
     if path is None:
         raise HTTPException(status_code=404, detail="no thumbnail")
-    return FileResponse(str(path))
+    return _thumbnail_response(request, path, is_current)
 
 
 def _clip_thumbnail(media_id: int, source: str, sha256: str):

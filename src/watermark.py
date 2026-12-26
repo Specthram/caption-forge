@@ -259,8 +259,8 @@ def maybe_cleanup_tags(media_id: int, tags_to_remove=DEFAULT_TAGS_TO_REMOVE):
     removed = []
     for tag in store.tags_for_media(media_id):
         if _normalize_tag(tag["name"]) in wanted:
-            store.remove_tag_from_media(media_id, tag["id"])
-            removed.append(tag["name"])
+            if store.remove_tag_from_media(media_id, tag["id"]):
+                removed.append(tag["name"])
     return removed
 
 

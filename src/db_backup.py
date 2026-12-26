@@ -44,15 +44,18 @@ def restore_backup(filename: str) -> None:
     """Replace the live database with a backup file (by file name).
 
     ``filename`` is a name inside ``database/backups/``. Raises
-    ``FileNotFoundError`` when no such backup exists.
+    ``FileNotFoundError`` when no such backup exists, ``TimeoutError`` when
+    the database stays in use: the file is only replaced once every
+    connection to it is closed.
     """
     source = _backup_dir() / filename
     if not source.is_file():
         raise FileNotFoundError(filename)
     live = db.get_db_path()
-    shutil.copy2(source, live)
-    # Drop the live WAL sidecars so the restored file is read as-is.
-    for suffix in ("-wal", "-shm"):
-        sidecar = live.with_name(live.name + suffix)
-        if sidecar.exists():
-            sidecar.unlink()
+    with db.exclusive_access():
+        shutil.copy2(source, live)
+        # Drop the live WAL sidecars so the restored file is read as-is.
+        for suffix in ("-wal", "-shm"):
+            sidecar = live.with_name(live.name + suffix)
+            if sidecar.exists():
+                sidecar.unlink()

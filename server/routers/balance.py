@@ -13,6 +13,7 @@ render of the tab never writes twice.
 
 from fastapi import APIRouter
 
+from server import thumbs
 from server.routers import clips, crops
 from server.schemas import BalanceGroupsBody, BalanceSettingsBody
 from src import balance
@@ -104,7 +105,7 @@ def get_grid(
     repeats = data["repeats"]
     return {
         "total": total,
-        "items": [_card(item, chips, repeats) for item in page],
+        "items": thumbs.stamp([_card(item, chips, repeats) for item in page]),
         "stale": False,
     }
 

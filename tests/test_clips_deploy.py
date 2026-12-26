@@ -875,6 +875,23 @@ class TestBulkVideoConfig:
 
         assert (summary["mode"], summary["fps"]) == ("custom", 12.0)
 
+    def test_a_custom_rule_reaches_every_video(self, scenario):
+        """The bulk bar writes ``17n+5`` onto each video and reports it."""
+        summary = store.set_dataset_video_config(
+            scenario["dataset_id"], "custom", 24, 17, 5
+        )
+
+        assert (summary["mode"], summary["fps"]) == ("custom", 24.0)
+        assert (summary["mod"], summary["base"]) == (17, 5)
+        config = store.get_video_config(scenario["media_id"])
+        assert (config["mod"], config["base"]) == (17, 5)
+
+    def test_a_preset_reports_its_own_rule(self, scenario):
+        """Wan reads ``4n+1`` back, whatever the custom rule was."""
+        summary = store.set_dataset_video_config(scenario["dataset_id"], "wan")
+
+        assert (summary["mod"], summary["base"]) == (4, 1)
+
     def test_divergent_videos_read_as_mixed(self, scenario, tmp_path):
         """Two videos on different profiles report no shared target."""
         # Distinct bytes: media are keyed by content hash, so a byte-for-byte
@@ -891,6 +908,7 @@ class TestBulkVideoConfig:
         assert summary["videos"] == 2
         assert summary["mode"] == "mixed"
         assert summary["fps"] is None
+        assert summary["mod"] is None
 
     def test_existing_clips_keep_the_fps_they_were_cut_at(self, scenario):
         """The bulk write moves the grid, never already-framed segments."""

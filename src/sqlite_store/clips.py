@@ -29,6 +29,7 @@ from src.sqlite_store.base import (
     _query_all,
     _query_one,
 )
+from src.sqlite_store.captions import inherit_captions
 from src.sqlite_store.crops import (
     _dataset_ids,
     delete_crop,
@@ -196,13 +197,30 @@ def _clip_identity(parent_media_id: int, spec: dict) -> tuple:
     return sha256, right - left, bottom - top
 
 
-def _normalize_spec(parent_media_id: int, rng, rect, fps, mute, mode) -> dict:
+def _rule_of(parent_media_id: int, mode=None) -> tuple:
+    """Return the ``(mode, mod, base)`` a clip request is snapped against.
+
+    An explicit ``mode`` other than the video's own means that profile's
+    stock rule; otherwise the request follows the video's configuration,
+    custom frame rule included.
+    """
+    config = get_video_config(parent_media_id)
+    if not mode or clips.normalize_mode(mode) == config["mode"]:
+        return config["mode"], config["mod"], config["base"]
+    key = clips.normalize_mode(mode)
+    return (key, *clips.frame_rule(key))
+
+
+def _normalize_spec(
+    parent_media_id: int, rng, rect, fps, mute, rule: tuple
+) -> dict:
     """Return the stored form of a clip request, snapped to the frame grid.
 
-    The range is snapped against the target fps and the profile's frame rule
-    before anything is hashed, so a segment can never be stored off-grid —
-    whatever the caller sent.
+    The range is snapped against the target fps and the ``(mode, mod, base)``
+    frame rule before anything is hashed, so a segment can never be stored
+    off-grid — whatever the caller sent.
     """
+    mode, mod, base = rule
     target = clips.normalize_fps(fps, clips.profile(mode)["fps"])
     duration = _source_duration(parent_media_id)
     span = clips.normalize_range(rng, duration)
@@ -210,8 +228,9 @@ def _normalize_spec(parent_media_id: int, rng, rect, fps, mute, mode) -> dict:
         span["start"],
         span["end"],
         target,
-        clips.frame_mod(mode),
+        mod,
         duration=duration,
+        base=base,
     )
     return {
         "range": span,
@@ -281,7 +300,7 @@ def create_clip(
         rect,
         fps if fps is not None else config["fps"],
         mute,
-        mode or config["mode"],
+        _rule_of(parent_media_id, mode),
     )
     sha256, width, height = _clip_identity(parent_media_id, spec)
     existing = _query_one(
@@ -346,7 +365,7 @@ def update_clip(
         rect if rect is not None else clip["rect"],
         fps if fps is not None else clip["fps"],
         clip["mute"] if mute is None else mute,
-        mode or get_video_config(parent_id)["mode"],
+        _rule_of(parent_id, mode),
     )
     sha256, width, height = _clip_identity(parent_id, spec)
     new_ratio = crops.normalize_ratio(
@@ -402,11 +421,16 @@ def place_clip(dataset_id: int, clip_id: int, mode: str = "replace") -> dict:
     """Add a clip to a dataset, replacing its source video or beside it.
 
     Same semantics as :func:`src.sqlite_store.crops.place_crop`, which does
-    the work: an alias is an alias whatever it frames.
+    the work: an alias is an alias whatever it frames. A clip without a
+    caption inherits the latest one its video shows in that dataset (see
+    :func:`src.sqlite_store.captions.inherit_captions`) — text only, never
+    the video's revision tree.
     """
-    if get_clip(clip_id) is None:
+    clip = get_clip(clip_id)
+    if clip is None:
         raise ValueError(f"media #{clip_id} is not a video alias")
     result = place_crop(dataset_id, clip_id, mode)
+    inherit_captions(clip_id, clip["parent_media_id"], dataset_id)
     return {"clip_id": clip_id, "replaced": result["replaced"]}
 
 
@@ -418,15 +442,19 @@ def delete_clip(media_id: int) -> dict:
 
 
 def get_video_config(media_id: int) -> dict:
-    """Return a video's training profile: ``{mode, fps, mod, short_side}``.
+    """Return a video's profile: ``{mode, fps, mod, base, short_side}``.
 
     Reads the *source* video's row, so asking a clip returns the setting its
     editor opens with. An unset video answers the factory profile rather than
-    nothing — there is always a grid to snap to.
+    nothing — there is always a grid to snap to. ``mod`` and ``base`` are the
+    frame rule (valid counts are ``mod * n + base``): fixed for Wan and LTX,
+    the typed one for custom.
     """
     source_id = source_of(media_id)
     row = _query_one(
-        "SELECT fps_mode, target_fps FROM media WHERE id = ?", (source_id,)
+        "SELECT fps_mode, target_fps, frame_step, frame_base FROM media "
+        "WHERE id = ?",
+        (source_id,),
     )
     mode = clips.normalize_mode(row["fps_mode"] if row else None)
     preset = clips.profile(mode)
@@ -434,23 +462,35 @@ def get_video_config(media_id: int) -> dict:
         row["target_fps"] if row and row["target_fps"] else preset["fps"],
         preset["fps"],
     )
+    mod, base = clips.frame_rule(
+        mode,
+        row["frame_step"] if row else None,
+        row["frame_base"] if row else None,
+    )
     return {
         "media_id": source_id,
         "mode": mode,
         "fps": fps,
-        "mod": preset["mod"],
+        "mod": mod,
+        "base": base,
         "short_side": preset["short_side"],
         "frames": preset["frames"],
     }
 
 
-def set_video_config(media_id: int, mode=None, fps=None) -> dict:
+def set_video_config(
+    media_id: int, mode=None, fps=None, mod=None, base=None
+) -> dict:
     """Set a video's training profile; return the stored configuration.
 
     A preset mode carries its own fps unless one is given explicitly, so
     picking "Wan" is enough to move the whole video onto the 16 fps / ``4n+1``
     grid. Existing clips are left untouched: they keep the fps they were cut
     at until the editor re-snaps them.
+
+    ``mod`` and ``base`` set the custom profile's frame rule (``17n+5``).
+    They are kept when another profile is picked in between, and a custom
+    video never given one is free (``1n+1``).
     """
     source_id = source_of(media_id)
     current = get_video_config(source_id)
@@ -459,14 +499,38 @@ def set_video_config(media_id: int, mode=None, fps=None) -> dict:
     new_fps = clips.normalize_fps(
         fps if fps is not None else default_fps, default_fps
     )
+    rule = _stored_rule(source_id)
+    if mod is not None or base is not None:
+        kept = rule or (1, 1)
+        rule = clips.normalize_rule(
+            kept[0] if mod is None else mod,
+            kept[1] if base is None else base,
+        )
     with closing(db.connect()) as conn:
         with conn:
             conn.execute(
                 "UPDATE media SET fps_mode = ?, target_fps = ?, "
+                "frame_step = ?, frame_base = ?, "
                 "updated_at = datetime('now') WHERE id = ?",
-                (new_mode, new_fps, source_id),
+                (
+                    new_mode,
+                    new_fps,
+                    rule[0] if rule else None,
+                    rule[1] if rule else None,
+                    source_id,
+                ),
             )
     return get_video_config(source_id)
+
+
+def _stored_rule(media_id: int):
+    """Return a video's saved custom ``(mod, base)`` rule, or None."""
+    row = _query_one(
+        "SELECT frame_step, frame_base FROM media WHERE id = ?", (media_id,)
+    )
+    if row is None or row["frame_step"] is None or row["frame_base"] is None:
+        return None
+    return clips.normalize_rule(row["frame_step"], row["frame_base"])
 
 
 def set_video_timing(media_id: int, duration_sec=None, source_fps=None):
@@ -514,22 +578,24 @@ def dataset_video_config(dataset_id: int) -> dict:
     """Return the profile a dataset's videos share, or how they diverge.
 
     ``mode`` is the common profile key when every video agrees, else
-    ``"mixed"``; ``fps`` likewise is the shared target or ``None``. ``videos``
-    counts the source videos the bulk control would write to — zero means the
-    dataset has none and the control is not shown at all.
+    ``"mixed"``; ``fps``, ``mod`` and ``base`` (the frame rule) likewise are
+    the shared value or ``None``. ``videos`` counts the source videos the
+    bulk control would write to — zero means the dataset has none and the
+    control is not shown at all.
     """
     sources = dataset_video_sources(dataset_id)
     configs = [get_video_config(source_id) for source_id in sources]
-    modes = {config["mode"] for config in configs}
-    rates = {config["fps"] for config in configs}
-    return {
-        "videos": len(sources),
-        "mode": modes.pop() if len(modes) == 1 else "mixed",
-        "fps": rates.pop() if len(rates) == 1 else None,
-    }
+    summary = {"videos": len(sources)}
+    for key in ("mode", "fps", "mod", "base"):
+        values = {config[key] for config in configs}
+        summary[key] = values.pop() if len(values) == 1 else None
+    summary["mode"] = summary["mode"] or "mixed"
+    return summary
 
 
-def set_dataset_video_config(dataset_id: int, mode=None, fps=None) -> dict:
+def set_dataset_video_config(
+    dataset_id: int, mode=None, fps=None, mod=None, base=None
+) -> dict:
     """Apply one training profile to every video of a dataset.
 
     The bulk counterpart of :func:`set_video_config`, with the same rules per
@@ -538,5 +604,5 @@ def set_dataset_video_config(dataset_id: int, mode=None, fps=None) -> dict:
     resulting :func:`dataset_video_config` summary.
     """
     for source_id in dataset_video_sources(dataset_id):
-        set_video_config(source_id, mode, fps)
+        set_video_config(source_id, mode, fps, mod, base)
     return dataset_video_config(dataset_id)

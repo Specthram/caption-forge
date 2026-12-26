@@ -15,7 +15,6 @@ import { Segmented } from "../atoms";
 import { GridSortControl } from "../molecules/GridSortControl";
 import { CAPTION_SORT_OPTIONS } from "../../lib/gridSorts";
 import { MediaCard } from "../molecules/MediaCard";
-import { VideoFpsBulkBar } from "./VideoFpsBulkBar";
 
 const PAGE_SIZE = 40;
 
@@ -52,6 +51,9 @@ export function CaptionCenterGrid() {
   const setReviewFilter = useUiStore((state) => state.setReviewFilter);
   const setPage = useUiStore((state) => state.setPage);
   const setFocus = useUiStore((state) => state.setFocus);
+  const openCaptionVersions = useUiStore(
+    (state) => state.openCaptionVersions,
+  );
 
   const selected = useSelectionStore((state) => state.selected);
   const toggle = useSelectionStore((state) => state.toggle);
@@ -206,6 +208,22 @@ export function CaptionCenterGrid() {
           durations={durations}
         />
 
+        {captionType !== "tags" && (
+          <button
+            type="button"
+            title="Pick, branch or delete caption versions across this page"
+            onClick={() => openCaptionVersions(focusKey)}
+            style={{
+              ...selectStyle,
+              color: colors.mixed,
+              cursor: "pointer",
+              fontSize: 11.5,
+            }}
+          >
+            ⑂ Versions
+          </button>
+        )}
+
         <label
           style={{
             display: "flex",
@@ -235,8 +253,6 @@ export function CaptionCenterGrid() {
           {total} media
         </span>
       </div>
-
-      <VideoFpsBulkBar datasetId={datasetId} />
 
       <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
         {datasetId == null ? (

@@ -2,7 +2,8 @@
  * Model-profile editor — the modal owning everything a profile bundles:
  * weights file (via the server file browser), format, family (auto/manual),
  * mmproj (auto/manual, GGUF vision only), the generation defaults
- * (temperature, image resolution, max tokens, n_ctx, thinking) and the video
+ * (temperature, top-p, top-k, image resolution, max tokens, n_ctx,
+ * thinking) and the video
  * frame sampling applied to clips (fps, seconds, frame res). The prompt
  * preset is no longer set here — it is auto-remembered from the last one used
  * in the Caption panel. Delete is a two-step arm; Duplicate reopens the copy
@@ -25,7 +26,7 @@ import {
   radii,
   shadow,
 } from "../../design/tokens";
-import { Button, Label, Segmented, Slider } from "../atoms";
+import { Button, Label, Segmented, Slider, Toggle } from "../atoms";
 import { ModelFileBrowserModal } from "./ModelFileBrowserModal";
 
 const N_CTX_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
@@ -61,9 +62,12 @@ function draftFrom(profile: ModelProfile | null): Draft {
     type: "",
     type_mode: "auto",
     temp: 0.7,
+    top_p: 0.9,
+    top_k: 0,
     n_ctx: 8192,
     mmproj_mode: "auto",
     mmproj: null,
+    trust_remote_code: false,
     think: "auto",
     max_tok: 512,
     img_res: 1024,
@@ -144,6 +148,8 @@ export function ProfileEditorModal({
       dir,
       file,
       format,
+      // Consent to run a repo's code is given to one model, not to a profile.
+      trust_remote_code: false,
       name: autoName || !prev.name ? stem : prev.name,
     }));
     applyDetection(dir, file, draft.type_mode === "manual");
@@ -152,7 +158,7 @@ export function ProfileEditorModal({
   // Typing a repo id re-guesses format/family/name from the hub (family only
   // while auto; name only while it is still auto or blank).
   const pickRepo = (repo: string) => {
-    set({ repo });
+    set({ repo, trust_remote_code: false });
     if (!repo.includes("/")) return;
     detectHf.mutate(repo, {
       onSuccess: (found) => {
@@ -168,7 +174,7 @@ export function ProfileEditorModal({
   };
 
   const switchSource = (source: "local" | "hf") => {
-    setDraft((prev) => ({ ...prev, source }));
+    setDraft((prev) => ({ ...prev, source, trust_remote_code: false }));
     if (source === "hf" && draft.repo.includes("/")) pickRepo(draft.repo);
   };
 
@@ -410,6 +416,53 @@ export function ProfileEditorModal({
             </div>
           </div>
 
+          {draft.format === "safetensors" && (
+            <div
+              style={{
+                marginTop: 14,
+                border: `1px solid ${
+                  draft.trust_remote_code ? colors.warnBorder : colors.border
+                }`,
+                background: draft.trust_remote_code
+                  ? colors.warnBg
+                  : colors.toolbar,
+                borderRadius: radii.card,
+                padding: "10px 12px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <Label>Run the repository's code</Label>
+                <Toggle
+                  checked={draft.trust_remote_code === true}
+                  onChange={(value) => set({ trust_remote_code: value })}
+                />
+              </div>
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 10,
+                  color: draft.trust_remote_code
+                    ? colors.warn
+                    : colors.textFaint,
+                  lineHeight: 1.4,
+                }}
+              >
+                {draft.trust_remote_code
+                  ? "Python files from this model's repository will run on " +
+                    "your machine with your access rights. Keep this on " +
+                    "only if you trust its author."
+                  : "Off is right for almost every model. A few ship their " +
+                    "own Python code and refuse to load without it."}
+              </div>
+            </div>
+          )}
+
           {isVisionGguf && (
             <div
               style={{
@@ -498,6 +551,26 @@ export function ProfileEditorModal({
                 step={0.05}
                 value={draft.temp}
                 onChange={(temp) => set({ temp })}
+              />
+            </FieldRow>
+            <FieldRow label={`Top-p · ${draft.top_p.toFixed(2)}`}>
+              <Slider
+                min={0}
+                max={1}
+                step={0.05}
+                value={draft.top_p}
+                onChange={(top_p) => set({ top_p })}
+              />
+            </FieldRow>
+            <FieldRow
+              label={`Top-k · ${draft.top_k === 0 ? "off" : draft.top_k}`}
+            >
+              <Slider
+                min={0}
+                max={200}
+                step={5}
+                value={draft.top_k}
+                onChange={(top_k) => set({ top_k })}
               />
             </FieldRow>
             <FieldRow label={`Image res. · ${draft.img_res}px`}>

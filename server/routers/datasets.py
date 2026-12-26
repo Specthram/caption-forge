@@ -5,6 +5,7 @@ import time
 
 from fastapi import APIRouter, HTTPException
 
+from server import thumbs
 from server.jobs import manager
 from server.routers import clips, crops
 from server.runners import dataset_report as report_runner
@@ -145,7 +146,10 @@ def dataset_media(
         media_type=media_type,
         sort=GRID_SORTS.get(sort),
     )
-    return {"total": total, "items": [_media_card(item) for item in page]}
+    return {
+        "total": total,
+        "items": thumbs.stamp([_media_card(item) for item in page]),
+    }
 
 
 @router.get("/{dataset_id}/media/counts")
@@ -381,7 +385,9 @@ def candidates(dataset_id: int, body: ComposeCandidatesBody) -> dict:
         # all" can pick the whole filtered set at once — on demand only,
         # because at library scale it dwarfs the rest of the payload.
         "ids": [row["id"] for row in free] if body.want_ids else [],
-        "items": [_candidate_card(row, body.metric) for row in page],
+        "items": thumbs.stamp(
+            [_candidate_card(row, body.metric) for row in page]
+        ),
         "pool_points": dataset_compose.sample_points(
             [row["xy"] for row in free if row["xy"]]
         ),

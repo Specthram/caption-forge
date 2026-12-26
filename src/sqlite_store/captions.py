@@ -83,15 +83,134 @@ def get_revision(revision_id: int):
 
 
 def _insert_revision(
-    conn, caption_id: int, content: str, message, parent_revision_id
+    conn,
+    caption_id: int,
+    content: str,
+    message,
+    parent_revision_id,
+    source=None,
+    alias=None,
 ) -> int:
-    """Insert a revision inside an open transaction; return its id."""
+    """Insert a revision inside an open transaction; return its id.
+
+    ``source`` tags the provenance of the text ("manual", "vlm", "review",
+    "replace", "branch") and ``alias`` names the revision; both are optional
+    and stay NULL for a write that does not know them.
+    """
     return conn.execute(
         "INSERT INTO caption_revision "
-        "(caption_id, parent_revision_id, content, message) "
-        "VALUES (?, ?, ?, ?)",
-        (caption_id, parent_revision_id, content, message),
+        "(caption_id, parent_revision_id, content, message, source, alias) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (caption_id, parent_revision_id, content, message, source, alias),
     ).lastrowid
+
+
+def inherit_captions(media_id: int, source_id: int, dataset_id=None) -> int:
+    """Copy a source media's latest captions onto a media lacking them.
+
+    Made for aliases: a clip cut out of a captioned video starts with the
+    text the video carried instead of an empty box. Only the text is copied,
+    as a single root revision per caption type — the alias grows its own
+    history, never the source's tree. A type the target already carries
+    (non-empty head) is left untouched, so the call is safe to replay.
+
+    Parameters
+    ----------
+    media_id : int
+        The media receiving the captions (the alias).
+    source_id : int
+        The media the captions are read from (the alias's parent).
+    dataset_id : int, optional
+        The dataset whose view of the source is copied: its pinned revision
+        when it pins one, else the caption's head. The target is enrolled
+        there in ``follow`` mode. Without it, the heads are copied.
+
+    Returns
+    -------
+    int
+        The number of caption types copied.
+    """
+    rows = _query_all(
+        "SELECT c.caption_type_id AS type_id, r.content AS content "
+        "FROM caption c "
+        "LEFT JOIN dataset_caption dc "
+        "ON dc.caption_id = c.id AND dc.dataset_id = ? "
+        "JOIN caption_revision r ON r.id = COALESCE("
+        "CASE WHEN dc.mode = 'pinned' THEN dc.revision_id END, "
+        "c.head_revision_id) "
+        "WHERE c.media_id = ? AND TRIM(r.content) != ''",
+        (dataset_id, source_id),
+    )
+    copied = 0
+    with closing(db.connect()) as conn:
+        with conn:
+            for row in rows:
+                if _copy_caption(conn, media_id, row, source_id, dataset_id):
+                    copied += 1
+    return copied
+
+
+def _copy_caption(conn, media_id, row, source_id, dataset_id) -> bool:
+    """Write one inherited caption inside an open transaction."""
+    existing = conn.execute(
+        "SELECT c.id, r.content FROM caption c "
+        "LEFT JOIN caption_revision r ON r.id = c.head_revision_id "
+        "WHERE c.media_id = ? AND c.caption_type_id = ?",
+        (media_id, row["type_id"]),
+    ).fetchone()
+    if existing is not None and (existing["content"] or "").strip():
+        return False
+    if existing is None:
+        caption_id = conn.execute(
+            "INSERT INTO caption (media_id, caption_type_id) VALUES (?, ?)",
+            (media_id, row["type_id"]),
+        ).lastrowid
+    else:
+        caption_id = existing["id"]
+    revision = _insert_revision(
+        conn,
+        caption_id,
+        row["content"],
+        f"copied from media #{source_id}",
+        None,
+        "branch",
+    )
+    conn.execute(
+        "UPDATE caption SET head_revision_id = ? WHERE id = ?",
+        (revision, caption_id),
+    )
+    if dataset_id is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO dataset_caption "
+            "(dataset_id, caption_id, mode) VALUES (?, ?, 'follow')",
+            (dataset_id, caption_id),
+        )
+    return True
+
+
+def inherit_missing_clip_captions() -> int:
+    """Give every uncaptioned video alias its source video's captions.
+
+    Backfill for clips cut before :func:`inherit_captions` ran at placement.
+    Each clip reads its parent as seen from the first dataset it belongs to
+    (or the parent's heads when it belongs to none).
+
+    Returns
+    -------
+    int
+        The number of caption types copied across all clips.
+    """
+    clips = _query_all(
+        "SELECT m.id, m.parent_media_id, MIN(dm.dataset_id) AS dataset_id "
+        "FROM media m "
+        "LEFT JOIN dataset_media dm ON dm.media_id = m.id "
+        "WHERE m.clip_range IS NOT NULL AND m.parent_media_id IS NOT NULL "
+        "AND m.deleted_at IS NULL GROUP BY m.id",
+    )
+    return sum(
+        inherit_captions(c["id"], c["parent_media_id"], c["dataset_id"])
+        for c in clips
+    )
 
 
 def get_dataset_caption(dataset_id: int, caption_id: int):
@@ -151,6 +270,7 @@ def save_caption(
     content: str,
     scope: str = "type",
     message: str = None,
+    source: str = None,
 ) -> int:
     """Save caption text as a new revision and return its id.
 
@@ -169,6 +289,9 @@ def save_caption(
         ``"dataset"`` branches a new revision and pins only this dataset.
     message : str, optional
         An optional revision message.
+    source : str, optional
+        Where the text comes from ("manual", "vlm", "review", "replace");
+        shown as the revision's provenance badge.
 
     Returns
     -------
@@ -199,7 +322,7 @@ def save_caption(
                 else:
                     parent = head
                 revision = _insert_revision(
-                    conn, caption_id, content, message, parent
+                    conn, caption_id, content, message, parent, source
                 )
                 if assignment is None:
                     conn.execute(
@@ -216,7 +339,7 @@ def save_caption(
                     )
             else:
                 revision = _insert_revision(
-                    conn, caption_id, content, message, head
+                    conn, caption_id, content, message, head, source
                 )
                 conn.execute(
                     "UPDATE caption SET head_revision_id = ? WHERE id = ?",
@@ -237,6 +360,7 @@ def amend_caption(
     media_id: int,
     caption_type_id: int,
     content: str,
+    source: str = None,
 ) -> int:
     """Overwrite the dataset's current revision in place; return its id.
 
@@ -270,7 +394,7 @@ def amend_caption(
                 target = head
             if target is None:
                 revision = _insert_revision(
-                    conn, caption_id, content, None, None
+                    conn, caption_id, content, None, None, source
                 )
                 conn.execute(
                     "UPDATE caption SET head_revision_id = ? WHERE id = ?",
@@ -400,6 +524,145 @@ def dataset_caption_bulk(dataset_id: int, caption_ids) -> dict:
     }
 
 
+def set_revision_alias(revision_id: int, alias: str) -> None:
+    """Name a revision, or clear its name with an empty ``alias``."""
+    _write(
+        "UPDATE caption_revision SET alias = ? WHERE id = ?",
+        ((alias or "").strip() or None, revision_id),
+    )
+
+
+def set_head_revision(caption_id: int, revision_id: int) -> None:
+    """Move a caption's shared head onto one of its revisions.
+
+    Every dataset in ``follow`` mode switches to that text at once; pinned
+    datasets are untouched.
+    """
+    _write(
+        "UPDATE caption SET head_revision_id = ? WHERE id = ?",
+        (revision_id, caption_id),
+    )
+
+
+def revision_pins_bulk(caption_ids) -> dict:
+    """Return which datasets pin each revision of a set of captions.
+
+    Returns
+    -------
+    dict
+        ``{revision_id: [{"id": dataset id, "name": dataset name}]}``;
+        revisions nothing pins are absent.
+    """
+    ids = [int(c) for c in caption_ids]
+    if not ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ids)
+    pins: dict = {}
+    for row in _query_all(
+        "SELECT dc.revision_id AS revision_id, d.id AS id, d.name AS name "
+        "FROM dataset_caption dc JOIN dataset d ON d.id = dc.dataset_id "
+        f"WHERE dc.caption_id IN ({placeholders}) "
+        "AND dc.mode = 'pinned' AND dc.revision_id IS NOT NULL "
+        "ORDER BY d.name",
+        ids,
+    ):
+        pins.setdefault(row["revision_id"], []).append(
+            {"id": row["id"], "name": row["name"]}
+        )
+    return pins
+
+
+def delete_revision(revision_id: int) -> bool:
+    """Delete one revision, reattaching its children to its parent.
+
+    Structurally safe: a revision that is a caption's head, or that a
+    dataset points at, is refused — something still reads it. The children
+    of a deleted node take its own parent (NULL when it was a root), so the
+    chain closes instead of breaking.
+
+    Returns
+    -------
+    bool
+        ``True`` when the revision was deleted, ``False`` when it is in use
+        or does not exist.
+    """
+    with closing(db.connect()) as conn:
+        with conn:
+            row = conn.execute(
+                "SELECT parent_revision_id FROM caption_revision "
+                "WHERE id = ?",
+                (revision_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            in_use = conn.execute(
+                "SELECT 1 FROM caption WHERE head_revision_id = ? "
+                "UNION ALL "
+                "SELECT 1 FROM dataset_caption WHERE revision_id = ?",
+                (revision_id, revision_id),
+            ).fetchone()
+            if in_use is not None:
+                return False
+            conn.execute(
+                "UPDATE caption_revision SET parent_revision_id = ? "
+                "WHERE parent_revision_id = ?",
+                (row["parent_revision_id"], revision_id),
+            )
+            conn.execute(
+                "DELETE FROM caption_revision WHERE id = ?", (revision_id,)
+            )
+            return True
+
+
+def branch_revision(
+    dataset_id: int,
+    caption_id: int,
+    parent_revision_id: int,
+    label: str = None,
+) -> int:
+    """Start a sub-tree at a revision and pin one dataset to it.
+
+    The generalisation of a ``dataset``-scope :func:`save_caption`: instead
+    of branching from what the dataset currently shows, it branches from any
+    revision of the caption. The new node copies its parent's text (the
+    branch is a starting point, not an edit) and ``label`` seeds both its
+    message and its alias.
+
+    Returns
+    -------
+    int
+        The id of the created revision.
+    """
+    label = (label or "").strip()
+    with closing(db.connect()) as conn:
+        with conn:
+            parent = conn.execute(
+                "SELECT content FROM caption_revision "
+                "WHERE id = ? AND caption_id = ?",
+                (parent_revision_id, caption_id),
+            ).fetchone()
+            if parent is None:
+                raise ValueError("revision does not belong to the caption")
+            revision = _insert_revision(
+                conn,
+                caption_id,
+                parent["content"],
+                label or "new sub-tree",
+                parent_revision_id,
+                "branch",
+                label or None,
+            )
+            conn.execute(
+                "INSERT INTO dataset_caption "
+                "(dataset_id, caption_id, mode, revision_id) "
+                "VALUES (?, ?, 'pinned', ?) "
+                "ON CONFLICT (dataset_id, caption_id) DO UPDATE SET "
+                "mode = 'pinned', revision_id = excluded.revision_id",
+                (dataset_id, caption_id, revision),
+            )
+    return revision
+
+
 _UNUSED_CAPTION_WHERE = "media_id NOT IN (SELECT media_id FROM dataset_media)"
 
 
@@ -445,22 +708,43 @@ _UNUSED_REVISION_WHERE = (
 )
 
 
-def unused_revision_count() -> int:
+def _superseded_where(caption_ids=None) -> tuple:
+    """Return the ``(where, params)`` selecting the prunable revisions.
+
+    ``caption_ids`` narrows the global condition to a set of captions — what
+    the versions overlay prunes when the user picked a selection rather than
+    running the System-tab cleanup over the whole database.
+    """
+    if caption_ids is None:
+        return _UNUSED_REVISION_WHERE, []
+    ids = [int(c) for c in caption_ids]
+    if not ids:
+        return "0", []
+    placeholders = ", ".join("?" for _ in ids)
+    return (
+        f"{_UNUSED_REVISION_WHERE} AND caption_id IN ({placeholders})",
+        ids,
+    )
+
+
+def unused_revision_count(caption_ids=None) -> int:
     """Return how many caption revisions are neither active nor pinned.
 
     Counts the superseded history: revisions that are not any caption's head
     and not referenced by a dataset. Pruning them (see
     :func:`prune_unused_revisions`) keeps the current caption of every media
-    intact while dropping its edit trail.
+    intact while dropping its edit trail. ``caption_ids`` restricts the count
+    to a set of captions instead of the whole database.
     """
+    where, params = _superseded_where(caption_ids)
     row = _query_one(
-        "SELECT COUNT(*) AS n FROM caption_revision "
-        f"WHERE {_UNUSED_REVISION_WHERE}"
+        f"SELECT COUNT(*) AS n FROM caption_revision WHERE {where}",
+        params,
     )
     return row["n"] if row else 0
 
 
-def prune_unused_revisions() -> int:
+def prune_unused_revisions(caption_ids=None) -> int:
     """Delete every superseded caption revision; return how many were removed.
 
     Drops the revisions that are neither a caption's head nor pinned by a
@@ -470,19 +754,19 @@ def prune_unused_revisions() -> int:
     those links are cleared to NULL first, both to unbreak the survivors and
     to let the doomed rows delete in any order without tripping the foreign
     key. The result is a caption whose head is untouched but whose ancestry
-    chain is collapsed.
+    chain is collapsed. ``caption_ids`` prunes only those captions.
     """
+    where, params = _superseded_where(caption_ids)
     with closing(db.connect()) as conn:
         with conn:
             conn.execute(
                 "UPDATE caption_revision SET parent_revision_id = NULL "
                 "WHERE parent_revision_id IN ("
-                "SELECT id FROM caption_revision "
-                f"WHERE {_UNUSED_REVISION_WHERE})"
+                f"SELECT id FROM caption_revision WHERE {where})",
+                params,
             )
             cursor = conn.execute(
-                "DELETE FROM caption_revision "
-                f"WHERE {_UNUSED_REVISION_WHERE}"
+                f"DELETE FROM caption_revision WHERE {where}", params
             )
             return cursor.rowcount
 
