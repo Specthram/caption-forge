@@ -76,9 +76,10 @@ export function MediaDetailPanel({
     );
   }
 
-  const tagIds = new Set(
-    data.tags.flatMap((group) => group.tags.map((tag) => tag.id)),
-  );
+  const tagIds = new Set([
+    ...data.tags.flatMap((group) => group.tags.map((tag) => tag.id)),
+    ...data.blocked_tag_ids,
+  ]);
 
   return (
     <Aside onClose={onClose}>
@@ -251,6 +252,7 @@ export function MediaDetailPanel({
                     key={tag.id}
                     name={tag.name}
                     color={group.color}
+                    locked={tag.locked}
                     onRemove={() =>
                       removeTag.mutate(
                         { key: data.key, tag_id: tag.id },

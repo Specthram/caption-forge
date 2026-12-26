@@ -9,6 +9,7 @@ import {
   useRunReview,
   useTagCategories,
 } from "../../api/hooks";
+import { ApiError } from "../../api/client";
 import { colors, font } from "../../design/tokens";
 import { useUiStore } from "../../store/uiStore";
 import { useSelectionStore } from "../../store/selectionStore";
@@ -61,8 +62,20 @@ export function BatchBar() {
     const category = categories.data?.categories[0];
     const name = tagInput.trim();
     if (!name || !category) return;
+    let blocked = 0;
     for (const key of keys) {
-      await addTag.mutateAsync({ key, name, category_id: category.id });
+      try {
+        await addTag.mutateAsync({ key, name, category_id: category.id });
+      } catch (error) {
+        // 409: this media's library removed the tag; the others still get it.
+        if (!(error instanceof ApiError) || error.status !== 409) throw error;
+        blocked += 1;
+      }
+    }
+    if (blocked > 0) {
+      window.alert(
+        `"${name}" was removed by a library: ${blocked} media skipped.`,
+      );
     }
     setTagInput("");
     setTagOpen(false);

@@ -11,12 +11,14 @@ import {
   useIndexStatus,
   useLibraries,
   useLibraryMedia,
+  useLibraryTagRules,
   useLookalikeDetect,
   useLookalikeDiscard,
   useLookalikeDismiss,
   useLookalikeKeepBest,
   useLookalikeResetDismissed,
   useReindexAllLibraries,
+  useReleaseLibraryTag,
   useScanAllLibraries,
   useScanLibrary,
   useSetLibraryPath,
@@ -41,12 +43,60 @@ import {
 } from "../components/organisms/IndexPipeline";
 import { TagFilter } from "../components/molecules/TagFilter";
 import type { SelectedTag } from "../components/molecules/TagFilter";
+import { TagChip } from "../components/molecules";
 import { GridCard } from "../components/molecules/GridCard";
 import { FolderBrowserModal } from "../components/organisms/FolderBrowserModal";
 import { SubfolderMappingModal } from "../components/organisms/SubfolderMappingModal";
 
 const PAGE = 60;
 const EMPTY_COUNTS: StepCounts = {};
+
+/** The tags this library added/removed: locked on its media elsewhere. */
+function ManagedTags({ libraryId }: { libraryId: number }) {
+  const rules = useLibraryTagRules(libraryId);
+  const release = useReleaseLibraryTag();
+  const tags = rules.data?.tags ?? [];
+  if (tags.length === 0) return null;
+  const rows = [
+    { label: "Added", mode: "add" },
+    { label: "Removed", mode: "remove" },
+  ] as const;
+  return (
+    <div style={{ marginBottom: 10 }}>
+      {rows.map(({ label, mode }) => {
+        const chips = tags.filter((tag) => tag.mode === mode);
+        if (chips.length === 0) return null;
+        return (
+          <div
+            key={mode}
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: 5,
+              marginBottom: 5,
+            }}
+          >
+            <span style={{ fontSize: 11, color: colors.textMuted }}>
+              🔒 {label}
+            </span>
+            {chips.map((tag) => (
+              <TagChip
+                key={tag.id}
+                name={tag.name}
+                color={tag.color}
+                title="Read-only outside Libraries. ✕ unlocks it; media keep their current tags."
+                onRemove={() =>
+                  release.mutate({ library_id: libraryId, tag_id: tag.id })
+                }
+              />
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function LibrariesView() {
   const client = useQueryClient();
@@ -372,6 +422,7 @@ export function LibrariesView() {
             />
 
             <ActionCard title="Bulk tags" hint="add/remove on every media">
+              <ManagedTags libraryId={active.id} />
               <TagFilter
                 label="+ add tag"
                 selected={addTags}
@@ -398,11 +449,19 @@ export function LibrariesView() {
                 <Button
                   disabled={addTags.length === 0 && removeTags.length === 0}
                   onClick={() =>
-                    bulkTags.mutate({
-                      library_id: active.id,
-                      add_tag_ids: addTags.map((tag) => tag.id),
-                      remove_tag_ids: removeTags.map((tag) => tag.id),
-                    })
+                    bulkTags.mutate(
+                      {
+                        library_id: active.id,
+                        add_tag_ids: addTags.map((tag) => tag.id),
+                        remove_tag_ids: removeTags.map((tag) => tag.id),
+                      },
+                      {
+                        onSuccess: () => {
+                          setAddTags([]);
+                          setRemoveTags([]);
+                        },
+                      },
+                    )
                   }
                 >
                   Apply to library

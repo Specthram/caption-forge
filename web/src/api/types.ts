@@ -596,6 +596,16 @@ export interface TagChipData {
   name: string;
   category: string;
   color: string;
+  /** Added by a library's bulk tags: read-only outside Libraries. */
+  locked: boolean;
+}
+
+/** A tag a library added to / removed from all its media. */
+export interface LibraryTagRule {
+  id: number;
+  name: string;
+  color: string;
+  mode: "add" | "remove";
 }
 
 /**
@@ -702,6 +712,8 @@ export interface MediaDetail {
   revisions: RevisionOption[];
   revision_value: number | string | null;
   tags: TagChipData[];
+  /** Tags a library removed: they cannot be added to this media. */
+  blocked_tag_ids: number[];
   meta: MediaMeta;
   quality: number | null;
   quality_metric: string | null;
@@ -957,8 +969,10 @@ export interface MediaFullDetail {
   tags: {
     category: string;
     color: string;
-    tags: { id: number; name: string }[];
+    tags: { id: number; name: string; locked: boolean }[];
   }[];
+  /** Tags a library removed: they cannot be added to this media. */
+  blocked_tag_ids: number[];
   /** Reference-free "Tags Score" lines (tags scored as one joined text). */
   tag_score: CaptionScoreLine[];
   captions: { type: string; preview: string }[];

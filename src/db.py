@@ -630,6 +630,22 @@ CREATE TABLE IF NOT EXISTS media_tag (
 -- would otherwise be a full table scan.
 CREATE INDEX IF NOT EXISTS idx_media_tag_tag_id ON media_tag (tag_id);
 
+-- Tags managed by a library: what its "Bulk tags" action last did with each.
+-- 'add' = every media of the library carries the tag, 'remove' = none does.
+-- While the row exists the tag is read-only on those media everywhere else
+-- (see src.sqlite_store.tags), and a scan re-applies it to new files.
+CREATE TABLE IF NOT EXISTS library_tag_rule (
+    library_id INTEGER NOT NULL
+        REFERENCES library (id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL
+        REFERENCES tag (id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('add', 'remove')),
+    PRIMARY KEY (library_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_library_tag_rule_tag_id
+    ON library_tag_rule (tag_id);
+
 -- Watermark zones (see src.watermark): one row per detected/patched
 -- filigrane on a media. Non-destructive — the source file is never touched.
 -- A zone records its bounding box in fractions (0-1) of the SOURCE image so

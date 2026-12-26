@@ -255,6 +255,7 @@ def _detail_payload(
         ],
         "revision_value": value,
         "tags": _detail_tags(int(key)),
+        "blocked_tag_ids": sorted(store.blocked_tag_ids(int(key))),
         "meta": _detail_meta(media),
         "quality": quality.normalize_score(
             media["quality_metric"], media["quality_score"]
@@ -296,6 +297,7 @@ def _detail_tags(media_id: int) -> list[dict]:
             "name": tag["name"],
             "category": tag["category_name"],
             "color": tag["color"],
+            "locked": bool(tag["locked"]),
         }
         for tag in store.tags_for_media(media_id)
     ]
@@ -397,7 +399,10 @@ def add_tag(key: str, body: TagRefBody) -> dict:
         if body.name is None or body.category_id is None:
             raise HTTPException(status_code=400, detail="tag id or name")
         tag_id = store.get_or_create_tag(body.name, body.category_id)
-    store.add_tag_to_media(int(key), tag_id)
+    if not store.add_tag_to_media(int(key), tag_id):
+        raise HTTPException(
+            status_code=409, detail="This tag was removed by a library."
+        )
     return {"tags": _detail_tags(int(key))}
 
 
@@ -406,7 +411,10 @@ def remove_tag(key: str, body: TagRefBody) -> dict:
     """Detach a tag from a media."""
     if body.tag_id is None:
         raise HTTPException(status_code=400, detail="tag id required")
-    store.remove_tag_from_media(int(key), body.tag_id)
+    if not store.remove_tag_from_media(int(key), body.tag_id):
+        raise HTTPException(
+            status_code=409, detail="This tag is managed by a library."
+        )
     return {"tags": _detail_tags(int(key))}
 
 

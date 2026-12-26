@@ -55,6 +55,8 @@ interface Element {
   kind: ClaimKind | null;
   score: number;
   rejected: boolean;
+  /** A tag managed by a library: it cannot be removed from here. */
+  locked: boolean;
   grid: Uint8Array | null;
   side: number;
 }
@@ -101,6 +103,7 @@ export function GroundingModal() {
         kind: claim.kind,
         score: claim.score,
         rejected: claim.rejected,
+        locked: false,
         ...decode(claim.id),
       }));
     }
@@ -110,6 +113,7 @@ export function GroundingModal() {
       kind: null,
       score: tag.score ?? grids.get(tag.id)?.score ?? 0,
       rejected: false,
+      locked: tag.locked,
       ...decode(tag.id),
     }));
   }, [isCaption, captionData.data, tagData.data, heat.elements]);
@@ -712,6 +716,12 @@ function ElementRow({
         <button
           type="button"
           onClick={onAct}
+          disabled={element.locked}
+          title={
+            element.locked
+              ? "Managed by the library — edit it in Libraries"
+              : undefined
+          }
           style={{
             padding: "3px 8px",
             borderRadius: 5,
@@ -719,14 +729,16 @@ function ElementRow({
             background: "transparent",
             color: colors.textMutedAlt,
             fontSize: 10.5,
-            cursor: "pointer",
+            cursor: element.locked ? "not-allowed" : "pointer",
           }}
         >
           {isCaption
             ? element.rejected
               ? "Restore"
               : "Mark unsupported"
-            : "Remove tag"}
+            : element.locked
+              ? "🔒 Library tag"
+              : "Remove tag"}
         </button>
       </div>
     </div>

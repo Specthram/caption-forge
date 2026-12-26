@@ -61,6 +61,12 @@ what to keep — nothing is deleted for you.
 The **Bulk tags** action adds or removes a tag on every media of the library
 at once — the fastest way to stamp a whole source folder with its origin.
 
+The library then **manages** that tag, and the card lists it under *Added* or
+*Removed*. Everywhere else it is read-only on the library's media: an added tag
+shows a 🔒 and cannot be taken off, a removed tag cannot be put back (the
+auto-tagger skips it too). A scan applies the same tags to new files. Click ✕
+on a listed tag to unlock it; media keep the tags they have at that point.
+
 ## Folder → tag rules
 
 When a library has a meaningful sub-folder structure (`shoot-A/`, `outdoor/`,

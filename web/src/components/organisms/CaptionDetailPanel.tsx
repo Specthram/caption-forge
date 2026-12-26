@@ -379,6 +379,7 @@ export function CaptionDetailPanel() {
                 key={tag.id}
                 name={tag.name}
                 color={tag.color}
+                locked={tag.locked}
                 onRemove={() =>
                   removeTag.mutate({ key: data.key, tag_id: tag.id })
                 }
@@ -388,7 +389,12 @@ export function CaptionDetailPanel() {
           <div style={{ marginTop: 8 }}>
             <TagPicker
               placeholder="+ add tag"
-              exclude={new Set(data.tags.map((tag) => tag.id))}
+              exclude={
+                new Set([
+                  ...data.tags.map((tag) => tag.id),
+                  ...data.blocked_tag_ids,
+                ])
+              }
               onPick={(tag) =>
                 addTag.mutate({ key: data.key, tag_id: tag.id })
               }

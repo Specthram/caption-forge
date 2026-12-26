@@ -370,6 +370,19 @@ def bulk_tags(body: BulkTagsBody) -> dict:
     return {"added": added, "removed": removed}
 
 
+@router.get("/{library_id}/tag-rules")
+def list_tag_rules(library_id: int) -> dict:
+    """Return the tags the library manages (read-only everywhere else)."""
+    return {"tags": [dict(r) for r in store.library_tag_rules(library_id)]}
+
+
+@router.delete("/{library_id}/tag-rules/{tag_id}")
+def release_tag_rule(library_id: int, tag_id: int) -> dict:
+    """Make a managed tag editable per media again; media keep theirs."""
+    store.release_library_tag(library_id, tag_id)
+    return {"ok": True}
+
+
 def _active_lookalike_groups(similarity: int):
     """Detect near-duplicate groups, dropping the ones fully dismissed.
 

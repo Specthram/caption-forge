@@ -62,6 +62,7 @@ import type {
   HfRepoDetect,
   LibraryGridPage,
   LibrarySource,
+  LibraryTagRule,
   LookalikeResult,
   MediaDetail,
   MediaFullDetail,
@@ -2858,14 +2859,47 @@ export function useIndexRun() {
   });
 }
 
+/** Bulk tags reach every media: refresh the rules and the tag readers. */
+function useLibraryTagsInvalidator() {
+  const client = useQueryClient();
+  const invalidateLibraries = useLibrariesInvalidator();
+  const invalidateCaptions = useCaptionInvalidator();
+  return () => {
+    invalidateLibraries();
+    invalidateCaptions();
+    client.invalidateQueries({ queryKey: ["library-tag-rules"] });
+    client.invalidateQueries({ queryKey: ["media-full"] });
+    client.invalidateQueries({ queryKey: ["tag-grounding"] });
+  };
+}
+
 export function useBulkTags() {
-  const invalidate = useLibrariesInvalidator();
+  const invalidate = useLibraryTagsInvalidator();
   return useMutation({
     mutationFn: (vars: {
       library_id: number | null;
       add_tag_ids: number[];
       remove_tag_ids: number[];
     }) => api.post("/libraries/bulk-tags", vars),
+    onSuccess: invalidate,
+  });
+}
+
+/** The tags a library manages: read-only on its media everywhere else. */
+export function useLibraryTagRules(libraryId: number) {
+  return useQuery({
+    queryKey: ["library-tag-rules", libraryId],
+    queryFn: () =>
+      api.get<{ tags: LibraryTagRule[] }>(`/libraries/${libraryId}/tag-rules`),
+  });
+}
+
+/** Make a managed tag editable per media again (media keep their tags). */
+export function useReleaseLibraryTag() {
+  const invalidate = useLibraryTagsInvalidator();
+  return useMutation({
+    mutationFn: (vars: { library_id: number; tag_id: number }) =>
+      api.del(`/libraries/${vars.library_id}/tag-rules/${vars.tag_id}`),
     onSuccess: invalidate,
   });
 }

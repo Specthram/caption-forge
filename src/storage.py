@@ -708,6 +708,7 @@ def tag_grounding(key: str, model_id: str) -> list[dict]:
             "name": tag["name"],
             "category": tag["category_name"],
             "color": tag["color"],
+            "locked": bool(tag["locked"]),
             "score": scores.get(tag["id"]),
         }
         for tag in store.tags_for_media(media_id)
@@ -764,13 +765,18 @@ def tag_heatmaps(key: str, model_id: str) -> list[dict]:
     return tags
 
 
-def remove_grounded_tag(key: str, tag_id: int) -> None:
-    """Detach a hallucinated tag from a media and drop its scores."""
+def remove_grounded_tag(key: str, tag_id: int) -> bool:
+    """Detach a hallucinated tag from a media and drop its scores.
+
+    Returns False, changing nothing, when a library manages the tag.
+    """
     media_id = _media_id(key)
     if media_id is None:
-        return
-    store.remove_tag_from_media(media_id, int(tag_id))
+        return True
+    if not store.remove_tag_from_media(media_id, int(tag_id)):
+        return False
     store.delete_tag_grounding(media_id, int(tag_id))
+    return True
 
 
 def run_integrity_review(dataset_ref, key: str, caption_type: str):

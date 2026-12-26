@@ -107,6 +107,7 @@ def tag_one(
         # name lands in the "Uncategorized" holding pen. The link is a
         # per-media tag (source NULL), so the media counts as tagged.
         tag_id = store.get_or_create_tag_reuse(applied)
-        store.add_tag_to_media(media_id, tag_id)
-        added += 1
+        # Skipped when the media's library removed this tag.
+        if store.add_tag_to_media(media_id, tag_id):
+            added += 1
     return added
