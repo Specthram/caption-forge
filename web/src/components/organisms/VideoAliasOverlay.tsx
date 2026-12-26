@@ -47,15 +47,18 @@ import {
   parseTimecode,
   pixelRect,
   rangeOfFrames,
+  ruleLabel,
   shiftRange,
   snapRange,
   snapTime,
   timecode,
   validFrames,
 } from "../../lib/clipFrames";
+import type { FrameRule } from "../../lib/clipFrames";
 import { useUiStore } from "../../store/uiStore";
 import { ClipTimeline } from "../molecules/ClipTimeline";
 import type { TimelineWindow } from "../molecules/ClipTimeline";
+import { FrameRuleInput } from "../molecules/FrameRuleInput";
 
 /** Smallest crop side, in percent of the source (mirrors the crop overlay). */
 const MIN_SIDE = 8;
@@ -201,6 +204,7 @@ function VideoAliasEditor({
   const [rect, setRect] = useState<CropRect>(seed?.rect ?? DEFAULT_RECT);
   const [ratio, setRatio] = useState<CropRatio>(seed?.ratio ?? "free");
   const [mode, setMode] = useState<ClipMode>("wan");
+  const [rule, setRule] = useState<FrameRule>({ mod: 4, base: 1 });
   const [fps, setFps] = useState(seed?.fps ?? 16);
   const [mute, setMute] = useState(seed?.mute ?? false);
   const [playhead, setPlayhead] = useState(seed?.range.start ?? 0);
@@ -211,24 +215,31 @@ function VideoAliasEditor({
 
   const data = source.data;
   const duration = data?.duration ?? 0;
-  const profile = data ? data.profiles[mode] : null;
-  const mod = profile?.mod ?? 4;
 
   // First paint with a resolved source: adopt the video's own profile, and
   // seat a fresh segment at the profile's canonical length.
+  //
+  // A clip cut at the video's current rate follows the video's own rule —
+  // that is what the backend re-snaps it against on save, and a custom
+  // `17n+5` at 24 fps must not be read back as LTX's 8n+1 just because the
+  // rate matches. Only a clip cut at another rate is placed by its rate.
   useEffect(() => {
     if (!data || range) return;
     const config = data.config;
-    const startMode = seed ? modeOfFps(data, seed.fps) : config.mode;
+    const sameRate = !seed || Math.abs(seed.fps - config.fps) < 0.01;
+    const startMode = sameRate ? config.mode : modeOfFps(data, seed.fps);
     const startFps = seed?.fps ?? config.fps;
-    const rule = data.profiles[startMode]?.mod ?? config.mod;
+    const preset = data.profiles[startMode];
+    const startRule = sameRate
+      ? { mod: config.mod, base: config.base }
+      : { mod: preset.mod, base: preset.base };
     const initial =
       seed?.range ??
       snapRange(
         0,
-        durationFor(data.profiles[startMode]?.frames ?? 81, startFps),
+        durationFor(preset.frames ?? 81, startFps),
         startFps,
-        rule,
+        startRule,
         "end",
         data.duration,
       );
@@ -237,6 +248,7 @@ function VideoAliasEditor({
       (initial.end - initial.start) * WINDOW_PADDING,
     );
     setMode(startMode);
+    setRule(startRule);
     setFps(startFps);
     setRange(initial);
     setPlayhead(initial.start);
@@ -354,11 +366,11 @@ function VideoAliasEditor({
       }
       setRange(
         edge === "in"
-          ? snapRange(playhead, range.end, fps, mod, "end", duration)
-          : snapRange(range.start, playhead, fps, mod, "end", duration),
+          ? snapRange(playhead, range.end, fps, rule, "end", duration)
+          : snapRange(range.start, playhead, fps, rule, "end", duration),
       );
     },
-    [duration, fps, mod, playhead, range],
+    [duration, fps, playhead, range, rule],
   );
 
   // Keyboard: the shortcuts of a cutting tool. Escape steps back through the
@@ -534,21 +546,42 @@ function VideoAliasEditor({
   };
 
   // -- Target fps ------------------------------------------------------------
-  /** Adopt a target rate, re-snapping the open segment onto its new grid. */
-  const applyFps = (nextFps: number, nextMode: ClipMode) => {
+  /**
+   * Adopt a target rate, re-snapping the open segment onto its new grid.
+   *
+   * Wan and LTX bring their own frame rule; custom keeps the one in force
+   * (or takes `nextRule`, typed in the rule boxes) so nudging the rate never
+   * silently drops a `17n+5` back to "any count".
+   */
+  const applyFps = (
+    nextFps: number,
+    nextMode: ClipMode,
+    nextRule?: FrameRule,
+  ) => {
     if (!range || !data) return;
-    const rule = data.profiles[nextMode]?.mod ?? 1;
+    const preset = data.profiles[nextMode];
+    const resolved =
+      nextMode === "custom"
+        ? (nextRule ?? rule)
+        : { mod: preset.mod, base: preset.base };
     setFps(nextFps);
     setMode(nextMode);
+    setRule(resolved);
     setRange(
-      snapRange(range.start, range.end, nextFps, rule, "end", duration),
+      snapRange(range.start, range.end, nextFps, resolved, "end", duration),
     );
-    setConfig.mutate({ media_id: mediaId, mode: nextMode, fps: nextFps });
+    setConfig.mutate({
+      media_id: mediaId,
+      mode: nextMode,
+      fps: nextFps,
+      // Only custom owns its rule; the presets must not overwrite it.
+      ...(nextMode === "custom" ? resolved : {}),
+    });
   };
 
   const setFrames = (count: number) => {
     if (!range) return;
-    setRange(rangeOfFrames(range, count, fps, mod, duration));
+    setRange(rangeOfFrames(range, count, fps, rule, duration));
   };
 
   const save = () => {
@@ -662,7 +695,7 @@ function VideoAliasEditor({
             padding: "3px 9px",
           }}
         >
-          {mode.toUpperCase()} · target {fps} fps · {mod}n+1 · src{" "}
+          {mode.toUpperCase()} · target {fps} fps · {ruleLabel(rule)} · src{" "}
           {data.fps || "?"} fps
         </span>
         <IconButton label="✕" title="Close" onClick={onClose} />
@@ -920,7 +953,7 @@ function VideoAliasEditor({
           mediaId={mediaId}
           duration={duration}
           fps={fps}
-          mod={mod}
+          rule={rule}
           range={range}
           playhead={playhead}
           win={win}
@@ -952,7 +985,7 @@ function VideoAliasEditor({
         fps={fps}
         mode={mode}
         frames={frames}
-        mod={mod}
+        rule={rule}
         onFps={applyFps}
         onFrames={setFrames}
       />
@@ -1000,7 +1033,7 @@ function VideoAliasEditor({
                 Math.min(time, range.end - 1 / fps),
                 range.end,
                 fps,
-                mod,
+                rule,
                 "end",
                 duration,
               ),
@@ -1017,7 +1050,7 @@ function VideoAliasEditor({
                 range.start,
                 Math.max(time, range.start + 1 / fps),
                 fps,
-                mod,
+                rule,
                 "end",
                 duration,
               ),
@@ -1049,7 +1082,7 @@ function VideoAliasEditor({
         band={band}
         range={range}
         fps={fps}
-        mod={mod}
+        rule={rule}
         frames={frames}
         duration={duration}
         box={box}
@@ -1206,7 +1239,7 @@ function FpsRow({
   fps,
   mode,
   frames,
-  mod,
+  rule,
   onFps,
   onFrames,
 }: {
@@ -1220,8 +1253,8 @@ function FpsRow({
   fps: number;
   mode: ClipMode;
   frames: number;
-  mod: number;
-  onFps: (fps: number, mode: ClipMode) => void;
+  rule: FrameRule;
+  onFps: (fps: number, mode: ClipMode, rule?: FrameRule) => void;
   onFrames: (count: number) => void;
 }) {
   const [custom, setCustom] = useState("");
@@ -1236,7 +1269,15 @@ function FpsRow({
   );
 
   return (
-    <div style={{ ...band, display: "flex", alignItems: "center", gap: 8 }}>
+    <div
+      style={{
+        ...band,
+        display: "flex",
+        alignItems: "center",
+        flexWrap: "wrap",
+        gap: 8,
+      }}
+    >
       <Label>Target fps</Label>
       {(["wan", "ltx"] as ClipMode[]).map((key) => {
         const preset = data.profiles[key];
@@ -1296,12 +1337,17 @@ function FpsRow({
       </span>
       <span style={{ flex: 1 }} />
       <Label>Frames</Label>
+      <FrameRuleInput
+        rule={rule}
+        onCommit={(next) => onFps(fps, "custom", next)}
+        title="Valid frame counts are n × step + offset. Typing a rule switches to Custom."
+      />
       <Stepper
         value={frames}
-        step={mod}
+        step={rule.mod}
         format={(value) => `${value}`}
         onStep={(delta) => onFrames(frames + delta)}
-        onCommit={(raw) => onFrames(validFrames(Number(raw), mod))}
+        onCommit={(raw) => onFrames(validFrames(Number(raw), rule))}
       />
     </div>
   );
@@ -1312,7 +1358,7 @@ function SegmentRow({
   band,
   range,
   fps,
-  mod,
+  rule,
   frames,
   duration,
   box,
@@ -1324,7 +1370,7 @@ function SegmentRow({
   band: React.CSSProperties;
   range: ClipRange;
   fps: number;
-  mod: number;
+  rule: FrameRule;
   frames: number;
   duration: number;
   box: { left: number; top: number; width: number; height: number } | null;
@@ -1371,7 +1417,7 @@ function SegmentRow({
         onStep={(delta) => onFrames(frames + delta)}
       />
       <span
-        title="Valid frame counts are mod·n+1; green when the segment also lands on a whole second"
+        title={`Valid frame counts are ${ruleLabel(rule)}; green when the segment also lands on a whole second`}
         style={{
           fontFamily: font.mono,
           fontSize: 14,
@@ -1399,7 +1445,8 @@ function SegmentRow({
           color: colors.textFaint,
         }}
       >
-        {(range.end - range.start).toFixed(2)}s @ {fps} fps · {mod}n+1
+        {(range.end - range.start).toFixed(2)}s @ {fps} fps ·{" "}
+        {ruleLabel(rule)}
       </span>
       <SmallButton
         label="⟲ to 0:00"

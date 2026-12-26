@@ -1,9 +1,10 @@
 /**
  * Frame math of the video-alias editor — the front mirror of `src.clips`.
  *
- * A video training sample is only valid at certain frame counts (`4n+1` for
- * Wan, `8n+1` for LTX), counted against a *target* fps that is usually not
- * the source fps. Every interaction in the editor — dragging a handle, typing
+ * A video training sample is only valid at certain frame counts —
+ * `mod * n + base`: `4n+1` for Wan, `8n+1` for LTX, `17n+5` for a trainer
+ * that asks for it — counted against a *target* fps that is usually not the
+ * source fps. Every interaction in the editor — dragging a handle, typing
  * a timecode, stepping the frame counter, changing the target rate — goes
  * through `snapRange` so the segment can never leave that grid, and the
  * backend re-snaps identically on save. Keep the two in step: the rules here
@@ -19,17 +20,42 @@ import type { ZoomClip } from "../store/uiStore";
 /** Shortest segment, in seconds (mirrors src.clips.MIN_DURATION). */
 export const MIN_DURATION = 0.04;
 
+/** A frame rule: the valid frame counts are `mod * n + base`. */
+export interface FrameRule {
+  mod: number;
+  base: number;
+}
+
+/** Largest term of a rule (mirrors src.clips.MAX_RULE_TERM). */
+export const MAX_RULE_TERM = 4096;
+
+/** A rule term as the whole number ≥ 1 the backend stores. */
+export function ruleTerm(value: number, fallback = 1): number {
+  const term = Math.round(value);
+  if (!Number.isFinite(term)) return fallback;
+  return Math.min(MAX_RULE_TERM, Math.max(1, term));
+}
+
+/** `4n+1`, `17n+5` — a rule as it is written. */
+export function ruleLabel(rule: FrameRule): string {
+  return `${rule.mod}n+${rule.base}`;
+}
+
 const clamp = (value: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, value));
 
 /** Round to milliseconds, the precision a range is stored at. */
 const ms = (value: number) => Math.round(value * 1000) / 1000;
 
-/** The valid frame count nearest to `count` for a `mod * n + 1` rule. */
-export function validFrames(count: number, mod: number): number {
-  const step = Math.max(1, Math.round(mod));
-  const steps = Math.max(0, Math.round((count - 1) / step));
-  return steps * step + 1;
+/**
+ * The valid frame count nearest to `count` for a `mod * n + base` rule.
+ * Never below `base`, the first valid count.
+ */
+export function validFrames(count: number, rule: FrameRule): number {
+  const step = ruleTerm(rule.mod);
+  const base = ruleTerm(rule.base);
+  const steps = Math.max(0, Math.round((count - base) / step));
+  return steps * step + base;
 }
 
 /** How many target-fps frames a time range spans (at least one). */
@@ -47,10 +73,11 @@ export function durationFor(frames: number, fps: number): number {
 }
 
 /** The largest valid frame count fitting in `span` seconds. */
-function fitFrames(span: number, fps: number, mod: number): number {
-  const step = Math.max(1, Math.round(mod));
-  const steps = Math.floor((span * fps - 1) / step);
-  return Math.max(0, steps) * step + 1;
+function fitFrames(span: number, fps: number, rule: FrameRule): number {
+  const step = ruleTerm(rule.mod);
+  const base = ruleTerm(rule.base);
+  const steps = Math.floor((span * fps - base) / step);
+  return Math.max(0, steps) * step + base;
 }
 
 /**
@@ -70,7 +97,7 @@ export function isWholeSecond(frames: number, fps: number): boolean {
  *
  * `anchor` names the bound that is allowed to *move*, and the held one is
  * placed on the exact frame it was given rather than sliding to the grid — a
- * segment only holds `mod * n + 1` frames, so a held bound free to slide
+ * segment only holds `mod * n + base` frames, so a held bound free to slide
  * could only ever land on every `mod`-th frame.
  *
  * The editor always passes `"end"`: the in point is what the user aims at,
@@ -82,7 +109,7 @@ export function snapRange(
   start: number,
   end: number,
   fps: number,
-  mod: number,
+  rule: FrameRule,
   anchor: "start" | "end" = "end",
   duration?: number,
 ): ClipRange {
@@ -101,18 +128,24 @@ export function snapRange(
   } else {
     begin = Math.max(0, Math.round(begin * fps) / fps);
   }
-  let frames = validFrames(framesBetween(begin, finish, fps), mod);
+  let frames = validFrames(framesBetween(begin, finish, fps), rule);
   if (anchor === "start") {
     begin = finish - durationFor(frames, fps);
     if (begin < 0) {
-      frames = fitFrames(finish, fps, mod);
+      frames = fitFrames(finish, fps, rule);
       begin = Math.max(0, finish - durationFor(frames, fps));
     }
   } else {
     finish = begin + durationFor(frames, fps);
     if (limit != null && finish > limit) {
-      frames = fitFrames(limit - begin, fps, mod);
-      finish = begin + durationFor(frames, fps);
+      frames = fitFrames(limit - begin, fps, rule);
+      const span = durationFor(frames, fps);
+      // The shortest count of a `17n+5` rule may not fit after the in point:
+      // slide back, and only cut when the source itself is too short.
+      if (begin + span > limit) {
+        begin = Math.max(0, Math.floor((limit - span) * fps + 1e-6) / fps);
+      }
+      finish = Math.min(begin + span, limit);
     }
   }
   return { start: ms(Math.max(0, begin)), end: ms(finish) };
@@ -129,12 +162,14 @@ export function rangeOfFrames(
   range: ClipRange,
   frames: number,
   fps: number,
-  mod: number,
+  rule: FrameRule,
   duration?: number,
 ): ClipRange {
-  const wanted = Math.max(1, validFrames(frames, mod));
-  const span = durationFor(wanted, fps);
   const limit = duration && duration > 0 ? duration : null;
+  let span = durationFor(Math.max(1, validFrames(frames, rule)), fps);
+  if (limit != null && span > limit) {
+    span = Math.min(limit, durationFor(fitFrames(limit, fps, rule), fps));
+  }
   let start = range.start;
   if (limit != null && start + span > limit) start = Math.max(0, limit - span);
   return { start: ms(start), end: ms(start + span) };

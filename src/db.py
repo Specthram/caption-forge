@@ -117,6 +117,11 @@ CREATE TABLE IF NOT EXISTS media (
     -- 'custom') and the target fps it resolves to.
     fps_mode TEXT,
     target_fps REAL,
+    -- The frame rule of the 'custom' profile, ``frame_step * n + frame_base``
+    -- (17n+5 for a trainer that asks for it). NULL until one is typed; Wan
+    -- and LTX carry their own fixed rule and ignore these.
+    frame_step INTEGER,
+    frame_base INTEGER,
     -- Source video timing, filled by the same cheap probe of the Index chain
     -- that fills width/height: the container's duration in seconds and its
     -- native frame rate. They back the "duration" badge on every video
@@ -1071,6 +1076,8 @@ def ensure_database(db_path=None):
                 ("clip_mute", "clip_mute INTEGER NOT NULL DEFAULT 0"),
                 ("fps_mode", "fps_mode TEXT"),
                 ("target_fps", "target_fps REAL"),
+                ("frame_step", "frame_step INTEGER"),
+                ("frame_base", "frame_base INTEGER"),
                 # Watermark "flatten to disk": the media's virtual patches were
                 # baked into its source file. wm_flat_sha keeps the pre-flatten
                 # content sha so a revert restores both the bytes (from the

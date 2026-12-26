@@ -783,10 +783,16 @@ class ClipPlaceBody(BaseModel):
 
 
 class ClipConfigBody(BaseModel):
-    """Body for setting a video's training profile (Wan / LTX / custom)."""
+    """Body for setting a video's training profile (Wan / LTX / custom).
+
+    ``mod`` and ``base`` are the custom profile's frame rule: valid frame
+    counts are ``mod * n + base`` (``17n+5``). Wan and LTX ignore them.
+    """
 
     mode: str | None = None
     fps: float | None = None
+    mod: int | None = None
+    base: int | None = None
 
 
 class WatermarkBox(BaseModel):

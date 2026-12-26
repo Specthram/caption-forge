@@ -21,6 +21,7 @@ import { memo, useRef } from "react";
 import type { ClipRange } from "../../api/types";
 import { colors, font } from "../../design/tokens";
 import { shortTime, snapRange, snapTime, timecode } from "../../lib/clipFrames";
+import type { FrameRule } from "../../lib/clipFrames";
 
 /** Height of the two bars, and how many thumbnail cells the strip shows. */
 const OVERVIEW_H = 20;
@@ -55,7 +56,7 @@ interface TimelineProps {
   mediaId: number;
   duration: number;
   fps: number;
-  mod: number;
+  rule: FrameRule;
   range: ClipRange;
   playhead: number;
   win: TimelineWindow;
@@ -82,7 +83,7 @@ function pct(time: number, start: number, span: number) {
 }
 
 export function ClipTimeline(props: TimelineProps) {
-  const { duration, fps, mod, range, playhead, win, onScrub, onRange } = props;
+  const { duration, fps, rule, range, playhead, win, onScrub, onRange } = props;
   const overviewRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
 
@@ -151,7 +152,7 @@ export function ClipTimeline(props: TimelineProps) {
   /**
    * Drag a handle: trim, keeping the in point where the user put it.
    *
-   * A segment only holds `mod * n + 1` frames, so one of the two bounds has
+   * A segment only holds `mod * n + base` frames, so one of the two bounds has
    * to absorb that rule — and it is always the out point, whichever handle is
    * in hand. Dragging OUT therefore never touches the in frame: it lands on
    * the valid count nearest the cursor. Dragging IN pins it under the cursor
@@ -173,7 +174,7 @@ export function ClipTimeline(props: TimelineProps) {
               Math.min(time, range.end - frame),
               range.end,
               fps,
-              mod,
+              rule,
               "end",
               duration,
             )
@@ -181,7 +182,7 @@ export function ClipTimeline(props: TimelineProps) {
               range.start,
               Math.max(time, range.start + frame),
               fps,
-              mod,
+              rule,
               "end",
               duration,
             );

@@ -249,6 +249,29 @@ class TestConfigAndDelete:
 
         assert (payload["fps"], payload["mod"]) == (24.0, 8)
 
+    def test_a_custom_rule_travels_through_the_route(self, client, scenario):
+        """``mod`` and ``base`` set the ``17n+5`` grid the editor opens on."""
+        body = {"mode": "custom", "fps": 24, "mod": 17, "base": 5}
+
+        payload = client.post(
+            f"/api/clips/config/{scenario['media_id']}", json=body
+        ).json()
+        source = client.get(f"/api/clips/source/{scenario['media_id']}").json()
+
+        assert (payload["mod"], payload["base"]) == (17, 5)
+        assert (source["config"]["mod"], source["config"]["base"]) == (17, 5)
+        assert source["profiles"]["wan"]["base"] == 1
+
+    def test_the_dataset_bar_takes_the_rule_too(self, client, scenario):
+        """The bulk route writes the rule and summarises it."""
+        body = {"mode": "custom", "fps": 24, "mod": 17, "base": 5}
+
+        payload = client.post(
+            f"/api/clips/config/dataset/{scenario['dataset_id']}", json=body
+        ).json()
+
+        assert (payload["mod"], payload["base"]) == (17, 5)
+
     def test_deleting_restores_the_source_video(self, client, scenario):
         """The dataset does not shrink when an alias goes."""
         clip = _create(client, scenario)

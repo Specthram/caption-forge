@@ -20,9 +20,10 @@ rectangle, target fps, audio flag), so re-editing a clip re-hashes it and the
 stale deployed file is pruned rather than silently reused.
 
 Frame math is the load-bearing part. A video training sample is only valid at
-certain frame counts (``4n+1`` for Wan, ``8n+1`` for LTX), counted against a
-*target* fps that is usually not the source fps. Every edit therefore snaps
-the segment onto that grid — see :func:`snap_range`.
+certain frame counts — ``step * n + base``: ``4n+1`` for Wan, ``8n+1`` for
+LTX, ``17n+5`` for a trainer that wants it — counted against a *target* fps
+that is usually not the source fps. Every edit therefore snaps the segment
+onto that grid — see :func:`snap_range`.
 """
 
 import json
@@ -48,15 +49,32 @@ MIN_DURATION = 0.04
 MIN_TARGET_FPS = 0.1
 MAX_TARGET_FPS = 240.0
 
-# The training profiles. ``mod`` is the frame rule (valid counts are
-# ``mod * n + 1``), ``short_side`` the deploy resolution of the smaller side
-# and ``frames`` the profile's canonical segment length.
+# Largest ``step`` or ``base`` a frame rule may carry. Generous on purpose:
+# it only keeps a typo (``170000``) from stretching a clip to hours.
+MAX_RULE_TERM = 4096
+
+# The training profiles. ``mod`` and ``base`` are the frame rule (valid counts
+# are ``mod * n + base``), ``short_side`` the deploy resolution of the smaller
+# side and ``frames`` the profile's canonical segment length.
 PROFILES = {
-    "wan": {"fps": 16.0, "mod": 4, "short_side": 480, "frames": 81},
-    "ltx": {"fps": 24.0, "mod": 8, "short_side": 512, "frames": 121},
-    # No rule at all: any frame count is valid, the fps is whatever the user
-    # typed. Kept as a profile so callers never special-case a missing one.
-    "custom": {"fps": 16.0, "mod": 1, "short_side": 512, "frames": 49},
+    "wan": {"fps": 16.0, "mod": 4, "base": 1, "short_side": 480, "frames": 81},
+    "ltx": {
+        "fps": 24.0,
+        "mod": 8,
+        "base": 1,
+        "short_side": 512,
+        "frames": 121,
+    },
+    # The free profile: the fps *and* the frame rule are whatever the user
+    # typed (see :func:`frame_rule`); ``1n+1`` — any count — until then. Kept
+    # as a profile so callers never special-case a missing one.
+    "custom": {
+        "fps": 16.0,
+        "mod": 1,
+        "base": 1,
+        "short_side": 512,
+        "frames": 49,
+    },
 }
 DEFAULT_MODE = "wan"
 
@@ -105,6 +123,36 @@ def frame_mod(mode) -> int:
     return int(profile(mode)["mod"])
 
 
+def normalize_rule(mod, base, default: tuple = (1, 1)) -> tuple:
+    """Return a ``(mod, base)`` frame rule clamped to whole, positive terms.
+
+    Valid frame counts are ``mod * n + base``. Both terms are integers of at
+    least one (a clip has a frame, so the smallest count, ``base``, is never
+    zero); an unreadable term falls back to its ``default``.
+    """
+    terms = []
+    for value, fallback in zip((mod, base), default):
+        try:
+            term = int(round(float(value)))
+        except (TypeError, ValueError, OverflowError):
+            term = fallback
+        terms.append(min(MAX_RULE_TERM, max(1, term)))
+    return terms[0], terms[1]
+
+
+def frame_rule(mode, mod=None, base=None) -> tuple:
+    """Return the ``(mod, base)`` frame rule of a mode.
+
+    Wan and LTX carry a fixed rule. Custom takes the one it is given — the
+    ``17n+5`` a trainer asks for — and is free (``1n+1``) without one.
+    """
+    key = normalize_mode(mode)
+    if key == "custom":
+        return normalize_rule(mod, base)
+    preset = PROFILES[key]
+    return int(preset["mod"]), int(preset["base"])
+
+
 def mode_of_fps(fps) -> str:
     """Return the profile a target frame rate belongs to.
 
@@ -122,20 +170,20 @@ def mode_of_fps(fps) -> str:
     return "custom"
 
 
-def valid_frames(count, mod: int = 4) -> int:
+def valid_frames(count, mod: int = 4, base: int = 1) -> int:
     """Return the valid frame count nearest to ``count`` for a rule.
 
-    Valid counts are ``mod * n + 1`` and are unbounded upwards: a one-second
-    clip and a two-hour one are equally legal as long as they land on the
-    grid. The result is never below the first valid count (1).
+    Valid counts are ``mod * n + base`` and are unbounded upwards: a
+    one-second clip and a two-hour one are equally legal as long as they land
+    on the grid. The result is never below the first valid count (``base``).
     """
-    mod = max(1, int(mod))
+    mod, base = normalize_rule(mod, base)
     try:
         wanted = float(count)
     except (TypeError, ValueError):
-        wanted = 1.0
-    steps = max(0, int(round((wanted - 1.0) / mod)))
-    return steps * mod + 1
+        wanted = float(base)
+    steps = max(0, int(round((wanted - base) / mod)))
+    return steps * mod + base
 
 
 def frames_between(start: float, end: float, fps: float) -> int:
@@ -168,6 +216,7 @@ def snap_range(
     mod: int = 4,
     anchor: str = "end",
     duration=None,
+    base: int = 1,
 ) -> dict:
     """Return a time range snapped onto the valid frame grid.
 
@@ -179,8 +228,10 @@ def snap_range(
 
     Parameters
     ----------
-    start, end : float
-        The requested in and out points, in seconds.
+    start : float
+        The requested in point, in seconds.
+    end : float
+        The requested out point, in seconds.
     fps : float
         The *target* fps the frame grid is counted in — never the source fps.
     mod : int, optional
@@ -191,7 +242,10 @@ def snap_range(
         user is *not* dragging is the one that moves.
     duration : float, optional
         The source duration. When given, the snapped range is kept inside it,
-        shrinking by one valid step rather than spilling past the end.
+        shrinking by whole valid steps, then sliding back when even the
+        shortest valid count would spill past the end.
+    base : int, optional
+        The frame rule offset: valid counts are ``mod * n + base``.
 
     Returns
     -------
@@ -199,6 +253,7 @@ def snap_range(
         ``{"start": float, "end": float}``, both rounded to milliseconds.
     """
     fps = normalize_fps(fps)
+    mod, base = normalize_rule(mod, base)
     limit = _clean_duration(duration)
     begin, finish = _ordered_bounds(start, end, limit)
     if anchor == "start":
@@ -207,20 +262,20 @@ def snap_range(
             finish = min(finish, limit)
     else:
         begin = max(0.0, _on_grid(begin, fps))
-    frames = valid_frames(frames_between(begin, finish, fps), mod)
+    frames = valid_frames(frames_between(begin, finish, fps), mod, base)
     span = duration_for(frames, fps)
     if anchor == "start":
         begin = finish - span
         if begin < 0:
-            begin, frames = 0.0, valid_frames(
-                frames_between(0.0, finish, fps), mod
-            )
+            frames = _fit_frames(finish, fps, mod, base)
             begin = max(0.0, finish - duration_for(frames, fps))
     else:
         finish = begin + span
         if limit is not None and finish > limit:
-            frames = _fit_frames(limit - begin, fps, mod)
-            finish = begin + duration_for(frames, fps)
+            frames = _fit_frames(limit - begin, fps, mod, base)
+            begin, finish = _slide_inside(
+                begin, duration_for(frames, fps), limit, fps
+            )
     return {"start": round(max(0.0, begin), 3), "end": round(finish, 3)}
 
 
@@ -233,11 +288,22 @@ def _on_grid(value: float, fps: float) -> float:
     return math.floor(value * fps + 0.5) / fps
 
 
-def _fit_frames(span: float, fps: float, mod: int) -> int:
+def _slide_inside(begin: float, span: float, limit: float, fps: float):
+    """Return ``(begin, finish)`` moved back until ``span`` ends by ``limit``.
+
+    The shortest count of a ``17n+5`` rule may not fit after the in point.
+    Only a source shorter than that count cuts the segment itself.
+    """
+    if begin + span > limit:
+        last_frame = math.floor((limit - span) * fps + 1e-6)
+        begin = max(0.0, last_frame / fps)
+    return begin, min(begin + span, limit)
+
+
+def _fit_frames(span: float, fps: float, mod: int, base: int) -> int:
     """Return the largest valid frame count fitting in ``span`` seconds."""
-    mod = max(1, int(mod))
-    steps = int(math.floor((span * fps - 1.0) / mod))
-    return max(0, steps) * mod + 1
+    steps = int(math.floor((span * fps - base) / mod))
+    return max(0, steps) * mod + base
 
 
 def _clean_duration(duration):

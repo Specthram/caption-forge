@@ -87,6 +87,53 @@ class TestFrameGrid:
         """The counter is green only on ``fps * n + 1``."""
         assert clips.is_whole_second(frames, fps) is expected
 
+    @pytest.mark.parametrize(
+        "count,expected",
+        [(50, 56), (30, 22), (22, 22), (5, 5), (0, 5), (-9, 5), (39, 39)],
+    )
+    def test_valid_frames_honours_an_offset(self, count, expected):
+        """``17n+5``: the nearest count, never below the offset itself."""
+        assert clips.valid_frames(count, 17, 5) == expected
+
+    @pytest.mark.parametrize("start", [0.0, 2.0, 3.25])
+    def test_snap_lands_on_an_offset_rule(self, start):
+        """A ``17n+5`` segment at 24 fps holds ``17n+5`` frames."""
+        span = clips.snap_range(start, start + 6.0, 24.0, 17, base=5)
+
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+        assert frames >= 5
+
+    def test_snap_with_an_offset_never_spills_past_the_source(self):
+        """The tail shrinks by whole steps of the rule, not of ``4n+1``."""
+        span = clips.snap_range(8.0, 10.0, 24.0, 17, duration=10.0, base=5)
+
+        assert span["end"] <= 10.0
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+
+    @pytest.mark.parametrize("start", [9.5, 9.9, 9.99])
+    def test_snap_near_the_end_slides_back(self, start):
+        """No room left for the 5 frames of ``17n+5``: the in point moves."""
+        span = clips.snap_range(start, 10.0, 24.0, 17, duration=10.0, base=5)
+
+        assert span["end"] <= 10.0
+        assert clips.frames_between(span["start"], span["end"], 24.0) == 5
+
+    def test_snap_never_outgrows_a_source_too_short_for_the_rule(self):
+        """A source under the shortest valid count is taken whole."""
+        span = clips.snap_range(0.0, 1.0, 24.0, 17, duration=1.0, base=60)
+
+        assert span == {"start": 0.0, "end": 1.0}
+
+    def test_snap_holding_the_out_point_keeps_the_offset(self):
+        """Dragging the out point re-places the in point on ``17n+5``."""
+        span = clips.snap_range(2.0, 7.0, 24.0, 17, anchor="start", base=5)
+
+        assert span["end"] == 7.0
+        frames = clips.frames_between(span["start"], span["end"], 24.0)
+        assert (frames - 5) % 17 == 0
+
 
 class TestProfiles:
     """The Wan / LTX / custom presets and the fps chips beside them."""
@@ -97,6 +144,30 @@ class TestProfiles:
         assert clips.frame_mod("wan") == 4
         assert clips.profile("ltx")["fps"] == 24.0
         assert clips.frame_mod("ltx") == 8
+
+    def test_the_presets_carry_a_unit_offset(self):
+        """Wan and LTX are ``mod * n + 1``; the rule is not editable."""
+        assert clips.frame_rule("wan", 17, 5) == (4, 1)
+        assert clips.frame_rule("ltx", 17, 5) == (8, 1)
+
+    def test_custom_takes_the_typed_rule(self):
+        """``17n+5`` for a trainer that asks for it, free without one."""
+        assert clips.frame_rule("custom", 17, 5) == (17, 5)
+        assert clips.frame_rule("custom") == (1, 1)
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ((24, 1), (24, 1)),
+            ((0, 0), (1, 1)),
+            ((-3, -7), (1, 1)),
+            (("x", None), (1, 1)),
+            ((99_999, 99_999), (clips.MAX_RULE_TERM, clips.MAX_RULE_TERM)),
+        ],
+    )
+    def test_a_rule_is_clamped_to_whole_positive_terms(self, raw, expected):
+        """A typo never yields a rule that cannot hold a frame."""
+        assert clips.normalize_rule(*raw) == expected
 
     def test_an_unknown_mode_falls_back_to_wan(self):
         """A bogus profile never leaves the caller without a grid."""

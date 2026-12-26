@@ -235,19 +235,24 @@ def set_dataset_config(dataset_id: int, body: ClipConfigBody) -> dict:
     the same model. Existing clips keep the fps they were cut at until they
     are re-edited, exactly as for a single video.
     """
-    return store.set_dataset_video_config(dataset_id, body.mode, body.fps)
+    return store.set_dataset_video_config(
+        dataset_id, body.mode, body.fps, body.mod, body.base
+    )
 
 
 @router.post("/config/{media_id}")
 def set_config(media_id: int, body: ClipConfigBody) -> dict:
     """Set a video's training profile (Wan / LTX / custom and target fps).
 
-    Stored on the source video, so every segment cut out of it opens on the
-    same frame grid. Existing clips keep the fps they were cut at until they
+    Custom also takes the frame rule ``mod * n + base``. Stored on the
+    source video, so every segment cut out of it opens on the same frame
+    grid. Existing clips keep the fps they were cut at until they
     are re-edited.
     """
     _video_source(store.source_of(media_id))
-    return store.set_video_config(media_id, body.mode, body.fps)
+    return store.set_video_config(
+        media_id, body.mode, body.fps, body.mod, body.base
+    )
 
 
 @router.post("")

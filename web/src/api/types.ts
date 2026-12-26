@@ -236,7 +236,9 @@ export interface VideoClip extends ClipInfo {
 /** A profile's frame rule and deploy resolution (mirrors src.clips). */
 export interface ClipProfile {
   fps: number;
+  /** The frame rule: valid counts are `mod * n + base`. */
   mod: number;
+  base: number;
   short_side: number;
   frames: number;
 }
@@ -247,6 +249,7 @@ export interface VideoConfig {
   mode: ClipMode;
   fps: number;
   mod: number;
+  base: number;
   short_side: number;
   frames: number;
 }
@@ -259,6 +262,9 @@ export interface DatasetVideoConfig {
   mode: ClipMode | "mixed";
   /** The shared target fps, or null when they diverge. */
   fps: number | null;
+  /** The shared frame rule (`mod * n + base`), or null when they diverge. */
+  mod: number | null;
+  base: number | null;
 }
 
 /**

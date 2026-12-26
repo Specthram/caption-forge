@@ -2005,10 +2005,17 @@ export function useSetDatasetVideoConfig() {
       dataset_id: number;
       mode?: ClipMode;
       fps?: number;
+      mod?: number;
+      base?: number;
     }) =>
       api.post<DatasetVideoConfig>(
         `/clips/config/dataset/${vars.dataset_id}`,
-        { mode: vars.mode ?? null, fps: vars.fps ?? null },
+        {
+          mode: vars.mode ?? null,
+          fps: vars.fps ?? null,
+          mod: vars.mod ?? null,
+          base: vars.base ?? null,
+        },
       ),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["dataset-video-config"] });
@@ -2026,10 +2033,14 @@ export function useSetVideoConfig() {
       media_id: number;
       mode?: ClipMode;
       fps?: number;
+      mod?: number;
+      base?: number;
     }) =>
       api.post<VideoConfig>(`/clips/config/${vars.media_id}`, {
         mode: vars.mode ?? null,
         fps: vars.fps ?? null,
+        mod: vars.mod ?? null,
+        base: vars.base ?? null,
       }),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["clip-source"] });
