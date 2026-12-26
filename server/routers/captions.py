@@ -9,6 +9,7 @@ import os
 
 from fastapi import APIRouter, HTTPException
 
+from server import thumbs
 from server.jobs import manager
 from server.routers import clips, crops
 from server.routers import datasets as datasets_router
@@ -165,7 +166,7 @@ def grid(
         )
         for item in page
     ]
-    return {"total": total, "items": items}
+    return {"total": total, "items": thumbs.stamp(items)}
 
 
 def _card(item, caption_type, captions, reviews, grounding, revisions):

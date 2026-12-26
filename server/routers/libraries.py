@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException
 
+from server import thumbs
 from server.jobs import manager
 from server.runners import library as runner
 from server.schemas import (
@@ -234,7 +235,10 @@ def library_media(
     page = store.media_in_library_page(
         library_id, offset, limit, quality_metric_selected=quality_metric
     )
-    return {"total": total, "items": [_card(item) for item in page]}
+    return {
+        "total": total,
+        "items": thumbs.stamp([_card(item) for item in page]),
+    }
 
 
 def _step_counts(library_id, cached: set, metrics) -> dict:
