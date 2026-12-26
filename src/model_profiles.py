@@ -244,6 +244,7 @@ def _default_profile() -> dict:
         "n_ctx": get_gguf_n_ctx(),
         "mmproj_mode": "auto",
         "mmproj": None,
+        "trust_remote_code": False,
         "think": DEFAULT_THINK_MODE,
         "max_tok": DEFAULT_MAX_NEW_TOKENS,
         "img_res": 1024,
@@ -303,8 +304,29 @@ def _sanitize(raw: dict, base: dict) -> dict:
     _sanitize_sampling(raw, profile)
 
     if profile["source"] == "hf":
-        return _derive_hf(profile, base)
-    return _derive_local(profile, base)
+        profile = _derive_hf(profile, base)
+    else:
+        profile = _derive_local(profile, base)
+    profile["trust_remote_code"] = _sanitize_trust(raw, profile, base)
+    return profile
+
+
+def _sanitize_trust(raw: dict, profile: dict, base: dict) -> bool:
+    """Return whether the profile may run the Python code of its repo.
+
+    Off unless explicitly turned on, and only meaningful for safetensors (a
+    GGUF never runs any). The consent is given to one model: pointing the
+    profile at other weights without renewing it withdraws it.
+    """
+    if profile["format"] != "safetensors":
+        return False
+    if "trust_remote_code" in raw:
+        return raw["trust_remote_code"] is True
+    same_weights = all(
+        profile[key] == base[key]
+        for key in ("source", "repo", "file", "dir", "type")
+    )
+    return same_weights and base.get("trust_remote_code") is True
 
 
 def _sanitize_sampling(raw: dict, profile: dict) -> None:
@@ -618,6 +640,7 @@ def load_cfg(profile: dict) -> dict | None:
             "local_path": None,
             "mmproj_path": None,
             "n_ctx": profile.get("n_ctx"),
+            "trust_remote_code": bool(profile.get("trust_remote_code")),
         }
     if not profile.get("file") or not profile.get("dir"):
         return None
@@ -637,6 +660,7 @@ def load_cfg(profile: dict) -> dict | None:
         "format": profile.get("format") or detect_format(profile["file"]),
         "mmproj_path": (Path(profile["dir"]) / mmproj) if mmproj else None,
         "n_ctx": profile.get("n_ctx"),
+        "trust_remote_code": bool(profile.get("trust_remote_code")),
         "source": "local",
     }
 

@@ -218,8 +218,17 @@ def _prepare_model_dir(hf_config_id: str, local_weights: Path) -> Path:
 # --- safetensors (transformers) ---
 
 
-def _load_local(local_path: Path, hf_config_id: str, model_type: str):
-    """Load a local safetensors checkpoint via transformers."""
+def _load_local(
+    local_path: Path,
+    hf_config_id: str,
+    model_type: str,
+    trust_remote_code: bool = False,
+):
+    """Load a local safetensors checkpoint via transformers.
+
+    ``trust_remote_code`` lets the Python files shipped with the config repo
+    run on this machine; off, a model that needs them refuses to load.
+    """
     global model, processor, current_model_type, current_format
 
     device = _resolve_device()
@@ -232,7 +241,7 @@ def _load_local(local_path: Path, hf_config_id: str, model_type: str):
     use_fast = model_type == "llava"
     processor = AutoProcessor.from_pretrained(
         str(model_dir),
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
         use_fast=use_fast,
         local_files_only=True,
     )
@@ -247,7 +256,7 @@ def _load_local(local_path: Path, hf_config_id: str, model_type: str):
         low_cpu_mem_usage=True,
         output_loading_info=True,
         local_files_only=True,
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
     )
 
     # ComfyUI text-encoder safetensors use a different key layout and often
@@ -391,7 +400,8 @@ def _load_local_processor(hf_config_id: str):
     Used by the text-only GGUF path for its chat template. Never reaches the
     network: when the config is absent locally, returns None. A profile with
     no known HF repo (text-only fallback) passes None and gets the built-in
-    template.
+    template — as does a repo whose processor is custom code: it is never run
+    for the sake of a template.
     """
     if not hf_config_id or hf_assets.missing_hf_files(hf_config_id):
         return None
@@ -399,14 +409,14 @@ def _load_local_processor(hf_config_id: str):
     try:
         return AutoProcessor.from_pretrained(
             config_src,
-            trust_remote_code=True,
+            trust_remote_code=False,
             use_fast=False,
             local_files_only=True,
         )
     except Exception:  # pylint: disable=broad-exception-caught
         try:
             return AutoTokenizer.from_pretrained(
-                config_src, trust_remote_code=True, local_files_only=True
+                config_src, trust_remote_code=False, local_files_only=True
             )
         except Exception:  # pylint: disable=broad-exception-caught
             return None
@@ -474,8 +484,17 @@ def _pick_gguf(names: list[str]) -> str:
     return sorted(names)[0]
 
 
-def _load_hf_safetensors(repo: str, model_type: str, on_bytes=None):
-    """Download a safetensors repo and load it via transformers."""
+def _load_hf_safetensors(
+    repo: str,
+    model_type: str,
+    on_bytes=None,
+    trust_remote_code: bool = False,
+):
+    """Download a safetensors repo and load it via transformers.
+
+    ``trust_remote_code`` lets the repo's own Python files run on this
+    machine; off, a model that needs them refuses to load.
+    """
     global model, processor, current_model_type, current_format
 
     if not HF_HUB_AVAILABLE:
@@ -493,7 +512,7 @@ def _load_hf_safetensors(repo: str, model_type: str, on_bytes=None):
     use_fast = model_type == "llava"
     processor = AutoProcessor.from_pretrained(
         local_dir,
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
         use_fast=use_fast,
         local_files_only=True,
     )
@@ -502,7 +521,7 @@ def _load_hf_safetensors(repo: str, model_type: str, on_bytes=None):
         dtype=torch.bfloat16,
         low_cpu_mem_usage=True,
         local_files_only=True,
-        trust_remote_code=True,
+        trust_remote_code=trust_remote_code,
     )
     model = model.to(device).eval()
     current_model_type = model_type
@@ -585,6 +604,21 @@ def unload_model():
     yield from _track(_unload_model())
 
 
+def _load_error(exc: Exception) -> str:
+    """Return the message shown for a failed load.
+
+    transformers refuses a repo that ships its own code by naming a Python
+    argument; the user needs the name of the switch instead.
+    """
+    if "trust_remote_code" not in str(exc):
+        return str(exc)
+    return (
+        "this model needs to run Python code shipped with its repository. "
+        "If you trust its author, turn on 'Run the repository's code' in "
+        "the model profile and load it again."
+    )
+
+
 def _load_hf_model(model_cfg: dict, fmt: str, model_type: str, on_bytes):
     """Download + load a Hugging Face model, yielding (status, is_loaded).
 
@@ -598,7 +632,12 @@ def _load_hf_model(model_cfg: dict, fmt: str, model_type: str, on_bytes):
     yield f"⏳ Downloading {repo!r} from Hugging Face…\n", False
     try:
         if fmt == "safetensors":
-            _load_hf_safetensors(repo, model_type, on_bytes=on_bytes)
+            _load_hf_safetensors(
+                repo,
+                model_type,
+                on_bytes=on_bytes,
+                trust_remote_code=bool(model_cfg.get("trust_remote_code")),
+            )
         else:
             _load_hf_gguf(
                 repo,
@@ -619,7 +658,7 @@ def _load_hf_model(model_cfg: dict, fmt: str, model_type: str, on_bytes):
         # recognised by name rather than type to avoid the layering edge.
         if type(exc).__name__ == "JobStopped":
             raise
-        yield f"❌ Error: {exc}\n", False
+        yield f"❌ Error: {_load_error(exc)}\n", False
 
 
 def _load_model(model_cfg: dict, on_bytes=None):
@@ -629,8 +668,10 @@ def _load_model(model_cfg: dict, on_bytes=None):
     (``"safetensors"`` | ``"gguf"``), ``type`` (model family). Local loads
     carry ``local_path`` (weights), ``mmproj_path`` (Path | None) and
     ``hf_config`` (HF repo for config/processor metadata only); HF loads carry
-    ``repo`` (the weights repo, downloaded on first use). ``on_bytes`` streams
-    download progress for the HF path.
+    ``repo`` (the weights repo, downloaded on first use). An optional
+    ``trust_remote_code`` (default off) allows a safetensors model to run the
+    Python files of its repo. ``on_bytes`` streams download progress for the
+    HF path.
     """
     global model, processor, current_model_type, current_format, loaded_name
 
@@ -664,6 +705,7 @@ def _load_model(model_cfg: dict, on_bytes=None):
                 Path(model_cfg["local_path"]),
                 model_cfg["hf_config"],
                 model_type,
+                trust_remote_code=bool(model_cfg.get("trust_remote_code")),
             )
             loaded_name = name
             yield (
@@ -708,7 +750,7 @@ def _load_model(model_cfg: dict, on_bytes=None):
         current_model_type = None
         current_format = None
         loaded_name = None
-        yield f"❌ Error: {exc}\n", False
+        yield f"❌ Error: {_load_error(exc)}\n", False
 
 
 def _release_model():

@@ -26,7 +26,7 @@ import {
   radii,
   shadow,
 } from "../../design/tokens";
-import { Button, Label, Segmented, Slider } from "../atoms";
+import { Button, Label, Segmented, Slider, Toggle } from "../atoms";
 import { ModelFileBrowserModal } from "./ModelFileBrowserModal";
 
 const N_CTX_OPTIONS = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
@@ -67,6 +67,7 @@ function draftFrom(profile: ModelProfile | null): Draft {
     n_ctx: 8192,
     mmproj_mode: "auto",
     mmproj: null,
+    trust_remote_code: false,
     think: "auto",
     max_tok: 512,
     img_res: 1024,
@@ -147,6 +148,8 @@ export function ProfileEditorModal({
       dir,
       file,
       format,
+      // Consent to run a repo's code is given to one model, not to a profile.
+      trust_remote_code: false,
       name: autoName || !prev.name ? stem : prev.name,
     }));
     applyDetection(dir, file, draft.type_mode === "manual");
@@ -155,7 +158,7 @@ export function ProfileEditorModal({
   // Typing a repo id re-guesses format/family/name from the hub (family only
   // while auto; name only while it is still auto or blank).
   const pickRepo = (repo: string) => {
-    set({ repo });
+    set({ repo, trust_remote_code: false });
     if (!repo.includes("/")) return;
     detectHf.mutate(repo, {
       onSuccess: (found) => {
@@ -171,7 +174,7 @@ export function ProfileEditorModal({
   };
 
   const switchSource = (source: "local" | "hf") => {
-    setDraft((prev) => ({ ...prev, source }));
+    setDraft((prev) => ({ ...prev, source, trust_remote_code: false }));
     if (source === "hf" && draft.repo.includes("/")) pickRepo(draft.repo);
   };
 
@@ -412,6 +415,53 @@ export function ProfileEditorModal({
               </select>
             </div>
           </div>
+
+          {draft.format === "safetensors" && (
+            <div
+              style={{
+                marginTop: 14,
+                border: `1px solid ${
+                  draft.trust_remote_code ? colors.warnBorder : colors.border
+                }`,
+                background: draft.trust_remote_code
+                  ? colors.warnBg
+                  : colors.toolbar,
+                borderRadius: radii.card,
+                padding: "10px 12px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <Label>Run the repository's code</Label>
+                <Toggle
+                  checked={draft.trust_remote_code === true}
+                  onChange={(value) => set({ trust_remote_code: value })}
+                />
+              </div>
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 10,
+                  color: draft.trust_remote_code
+                    ? colors.warn
+                    : colors.textFaint,
+                  lineHeight: 1.4,
+                }}
+              >
+                {draft.trust_remote_code
+                  ? "Python files from this model's repository will run on " +
+                    "your machine with your access rights. Keep this on " +
+                    "only if you trust its author."
+                  : "Off is right for almost every model. A few ship their " +
+                    "own Python code and refuse to load without it."}
+              </div>
+            </div>
+          )}
 
           {isVisionGguf && (
             <div

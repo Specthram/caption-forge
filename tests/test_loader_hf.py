@@ -5,7 +5,11 @@ monkeypatched, so these cover the orchestration (quant pick, byte
 accounting, cooperative cancel) without touching the network.
 """
 
+import json
+import sys
+
 import pytest
+from transformers import dynamic_module_utils
 
 from src import loader
 
@@ -94,3 +98,61 @@ class TestHfLoadFlow:
         ]
         assert any("Error" in status for status in statuses)
         assert loader.loaded_name is None
+
+
+class TestRemoteCode:
+    """A repo's own Python files run only with the user's consent.
+
+    Goes through the real transformers loading path, on a fake repo whose
+    code drops a marker file as soon as it is imported.
+    """
+
+    @pytest.fixture(name="marker")
+    def _marker(self, monkeypatch, tmp_path):
+        """Serve a repo with custom code; return the file its code writes."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        marker = tmp_path / "executed"
+        (repo / "custom.py").write_text(
+            f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8"
+        )
+        auto_map = {
+            "AutoConfig": "custom.Config",
+            "AutoProcessor": "custom.Processor",
+            "AutoModelForImageTextToText": "custom.Model",
+        }
+        config = {"model_type": "never_heard_of_it", "auto_map": auto_map}
+        for name in ("config.json", "processor_config.json"):
+            (repo / name).write_text(json.dumps(config), encoding="utf-8")
+        monkeypatch.setattr(
+            loader, "snapshot_download", lambda **_kwargs: str(repo)
+        )
+        monkeypatch.setattr(loader, "_resolve_device", lambda: "cpu")
+        monkeypatch.setattr(
+            dynamic_module_utils, "HF_MODULES_CACHE", str(tmp_path / "modules")
+        )
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        return marker
+
+    @staticmethod
+    def _load(**over) -> str:
+        """Load the fake repo; return the last status line."""
+        cfg = {
+            "source": "hf",
+            "repo": "o/r",
+            "format": "safetensors",
+            "type": "text",
+            **over,
+        }
+        return list(loader.load_model(cfg))[-1][0]
+
+    def test_refused_by_default(self, marker):
+        """Nothing runs, and the message names the switch to turn on."""
+        status = self._load()
+        assert not marker.exists()
+        assert "Run the repository's code" in status
+
+    def test_runs_with_consent(self, marker):
+        """The switch reaches transformers, which imports the code."""
+        self._load(trust_remote_code=True)
+        assert marker.exists()

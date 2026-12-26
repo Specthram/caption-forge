@@ -505,3 +505,65 @@ class TestNucleusSampling:
             profile["id"], {"name": "renamed"}
         )
         assert (renamed["top_p"], renamed["top_k"]) == (0.8, 40)
+
+
+class TestRemoteCodeConsent:
+    """Running a repo's own Python code is opt-in, model by model."""
+
+    def _trusting(self) -> int:
+        """Create a profile allowed to run its repo's code; return its id."""
+        return model_profiles.create_profile(
+            {
+                "source": "hf",
+                "repo": "someone/custom-vlm",
+                "trust_remote_code": True,
+            }
+        )["id"]
+
+    def test_off_by_default(self):
+        """No profile, seeded or created, runs any code unasked."""
+        profile = model_profiles.create_profile(
+            {"source": "hf", "repo": "someone/custom-vlm"}
+        )
+        seeded = model_profiles.list_profiles()["profiles"]
+        for entry in (profile, *seeded):
+            assert model_profiles.load_cfg(entry)["trust_remote_code"] is False
+
+    def test_a_profile_predating_the_switch_reads_off(self):
+        """An older stored profile carries no consent."""
+        cfg = model_profiles.load_cfg(
+            {"source": "hf", "repo": "a/b", "format": "safetensors"}
+        )
+        assert cfg["trust_remote_code"] is False
+
+    def test_consent_survives_unrelated_edits(self):
+        """Renaming the profile keeps it; the loader is told."""
+        profile_id = self._trusting()
+        profile = model_profiles.update_profile(profile_id, {"name": "x"})
+        assert model_profiles.load_cfg(profile)["trust_remote_code"] is True
+
+    def test_changing_the_model_withdraws_it(self):
+        """The consent given to one repo never covers another."""
+        profile = model_profiles.update_profile(
+            self._trusting(), {"repo": "stranger/other-vlm"}
+        )
+        assert profile["trust_remote_code"] is False
+
+    def test_a_gguf_never_carries_it(self):
+        """The switch has no meaning for a GGUF, so it stays off."""
+        profile = model_profiles.create_profile(
+            {
+                "source": "hf",
+                "repo": "someone/vlm-GGUF",
+                "trust_remote_code": True,
+            }
+        )
+        assert profile["trust_remote_code"] is False
+
+    def test_the_api_accepts_the_switch(self, client):
+        """The editor's field goes through the request body."""
+        created = client.post(
+            "/api/profiles",
+            json={"source": "hf", "repo": "a/b", "trust_remote_code": True},
+        ).json()
+        assert created["trust_remote_code"] is True

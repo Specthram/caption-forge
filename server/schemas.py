@@ -40,6 +40,8 @@ class ProfileBody(BaseModel):
     n_ctx: int | None = None
     mmproj_mode: str | None = None
     mmproj: str | None = None
+    # Let a safetensors model run the Python files of its repo.
+    trust_remote_code: bool | None = None
     think: str | None = None
     max_tok: int | None = None
     img_res: int | None = None

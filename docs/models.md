@@ -44,6 +44,12 @@ select when captioning or reviewing — you never re-enter parameters.
   otherwise) and take an extra `mmproj` file for the vision tower.
 - **Type**: `caption` or `judge`, which is what the pickers filter on.
 
+- **Run the repository's code** — `safetensors` only, off by default. Most
+  architectures are built into the app; a few models ship their own Python
+  files and refuse to load without them. Turning it on runs that code on your
+  machine with your access rights, so do it only for an author you trust. It
+  turns itself off when you point the profile at another model.
+
 ### Generation
 
 - **Max new tokens** — the length ceiling of a caption.

@@ -40,6 +40,8 @@ export interface ModelProfile {
   n_ctx: number;
   mmproj_mode: "auto" | "manual";
   mmproj: string | null;
+  /** Safetensors only: may run the Python files shipped with its repo. */
+  trust_remote_code?: boolean;
   think: string;
   max_tok: number;
   img_res: number;
