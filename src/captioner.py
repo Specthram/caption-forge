@@ -242,18 +242,16 @@ def _thinking_off(think_mode: str) -> bool:
     return think_mode == "off"
 
 
-# Families whose chat template ends the prompt on ``<think>`` and whose
-# ``</think>`` is a control token, which decoding drops: the reasoning would
-# come out glued to the answer. The boundary is read from the token ids.
-_CONTROL_THINK_FAMILIES = ("qwen4",)
+# Families whose chat template ends the prompt on ``<think>``: the answer holds
+# the reasoning and ``</think>``, but no opening tag for
+# :func:`_strip_reasoning` to match. Qwen4's tags are also control tokens,
+# which decoding drops, so the boundary is read from the token ids.
+_PROMPT_THINK_FAMILIES = ("qwen3.6", "qwen3.8", "qwen4")
 
 
-def _hides_thinking(think_mode: str) -> bool:
-    """Return whether decoding the loaded model loses its think tags."""
-    return (
-        loader.current_model_type in _CONTROL_THINK_FAMILIES
-        and not _thinking_off(think_mode)
-    )
+def _opens_thinking() -> bool:
+    """Return whether the loaded model's prompt may end on ``<think>``."""
+    return loader.current_model_type in _PROMPT_THINK_FAMILIES
 
 
 def _last_index(ids: list, token_id: int) -> int:
@@ -263,8 +261,8 @@ def _last_index(ids: list, token_id: int) -> int:
     )
 
 
-def _decode_answer(ids, think_mode: str) -> str:
-    """Decode generated ids (transformers), think tags restored if lost.
+def _decode_answer(output, prompt_ids) -> str:
+    """Decode what follows the prompt (transformers), think tags restored.
 
     Reasoning cut off by the token budget has no closing tag: it keeps a
     dangling ``<think>``, which :func:`_strip_reasoning` drops.
@@ -277,23 +275,33 @@ def _decode_answer(ids, think_mode: str) -> str:
             clean_up_tokenization_spaces=False,
         )[0]
 
-    if not _hides_thinking(think_mode):
-        return decode(ids)
-    ids = ids.tolist()
-    close_id = loader.processor.tokenizer.convert_tokens_to_ids("</think>")
-    end = _last_index(ids, close_id)
+    answer = output[len(prompt_ids) :]
+    if not _opens_thinking():
+        return decode(answer)
+    open_id, close_id = loader.processor.tokenizer.convert_tokens_to_ids(
+        ["<think>", "</think>"]
+    )
+    prompt, answer = prompt_ids.tolist(), answer.tolist()
+    if _last_index(prompt, open_id) <= _last_index(prompt, close_id):
+        return decode(answer)
+    end = _last_index(answer, close_id)
     if end < 0:
-        return f"<think>{decode(ids)}"
-    return f"<think>{decode(ids[:end])}</think>{decode(ids[end + 1:])}"
+        return f"<think>{decode(answer)}"
+    return f"<think>{decode(answer[:end])}</think>{decode(answer[end + 1:])}"
 
 
 def _restore_gguf_thinking(text: str, think_mode: str) -> str:
-    """Put back the think tags llama-cpp dropped from a completion.
+    """Put back the think tags missing from a llama-cpp completion.
 
-    The evaluated ids (prompt, then answer) are still on the model: the
-    reasoning is what lies between the last ``<think>`` and ``</think>``.
+    When the text shows no tag at all, the evaluated ids (prompt, then
+    answer) are still on the model: the reasoning is what lies between the
+    last ``<think>`` and ``</think>``.
     """
-    if not text or not _hides_thinking(think_mode):
+    if not text or not _opens_thinking() or "<think>" in text:
+        return text
+    if "</think>" in text:
+        return f"<think>{text}"
+    if _thinking_off(think_mode):
         return text
     model = loader.model
     open_id, close_id = (
@@ -324,10 +332,11 @@ def _image_to_data_uri(image: Image.Image) -> str:
 
 
 # Backends whose chat template has no ``enable_thinking`` switch — every GGUF
-# but Qwen4 (llama-cpp never sees it) and JoyCaption's LLaVA template, which
-# silently ignores it. There the only way to stop a model reasoning out loud
-# is to tell it so, which is what ``think_mode == "off"`` now does; whatever
-# still slips through is stripped by :func:`_strip_reasoning` as before.
+# but Qwen3.6 to Qwen4 (llama-cpp never sees it) and JoyCaption's LLaVA
+# template, which silently ignores it. There the only way to stop a model
+# reasoning out loud is to tell it so, which is what ``think_mode == "off"``
+# now does; whatever still slips through is stripped by
+# :func:`_strip_reasoning` as before.
 NO_REASONING_SYSTEM = (
     "Answer directly. Do not think out loud, do not explain your reasoning, "
     "do not write a preamble, a plan or any commentary — output only the "
@@ -348,7 +357,7 @@ def _gguf_system(think_mode: str) -> list[dict]:
     Empty for a family whose template has a real switch: it is set on the
     chat handler instead, which passes it on to the template.
     """
-    if loader.current_model_type not in _CONTROL_THINK_FAMILIES:
+    if not _opens_thinking():
         return _no_reasoning(think_mode)
     arguments = getattr(
         getattr(loader.model, "chat_handler", None),
@@ -446,8 +455,8 @@ def _run_transformers(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    answer = generated[0][len(inputs.input_ids[0]) :]
-    return _finalize(_decode_answer(answer, think_mode), think_mode)
+    decoded = _decode_answer(generated[0], inputs.input_ids[0])
+    return _finalize(decoded, think_mode)
 
 
 def _caption_transformers(
@@ -491,8 +500,8 @@ def _run_transformers_text(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    answer = generated[0][len(inputs.input_ids[0]) :]
-    return _finalize(_decode_answer(answer, think_mode), think_mode)
+    decoded = _decode_answer(generated[0], inputs.input_ids[0])
+    return _finalize(decoded, think_mode)
 
 
 def _run_gguf_text_chat(
@@ -568,8 +577,8 @@ def _run_transformers_video(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    answer = generated[0][len(inputs.input_ids[0]) :]
-    return _finalize(_decode_answer(answer, think_mode), think_mode)
+    decoded = _decode_answer(generated[0], inputs.input_ids[0])
+    return _finalize(decoded, think_mode)
 
 
 def _caption_video_transformers(

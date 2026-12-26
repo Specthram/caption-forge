@@ -169,15 +169,18 @@ def test_sampling_override_is_installed_and_restored():
     assert _gguf_sampling()["top_k"] == DEFAULT_TOP_K
 
 
-# --- Qwen4: think tags are control tokens, lost when decoding ---
+# --- Qwen3.6 to Qwen4: the prompt opens the think block, not the answer ---
 
 _OPEN, _CLOSE = 1, 2
 _WORDS = {10: "plan", 11: " it", 20: "a", 21: " cat"}
 
 
 def _words(ids) -> str:
-    """Decode fake ids, dropping the control tokens like a tokenizer does."""
-    return "".join(_WORDS.get(int(token), "") for token in ids)
+    """Decode fake ids; only Qwen4's think tags are dropped."""
+    tags = {_OPEN: "<think>", _CLOSE: "</think>"}
+    if loader.current_model_type == "qwen4":
+        tags = {}
+    return "".join((_WORDS | tags).get(int(token), "") for token in ids)
 
 
 class _FakeLlama:
@@ -210,17 +213,18 @@ class _FakeLlama:
 def _gguf(monkeypatch):
     """Install a fake Qwen4 GGUF; return a factory taking its answer ids."""
 
-    def install(generated):
+    def install(generated, family="qwen4"):
         handler = SimpleNamespace(extra_template_arguments={})
         model = _FakeLlama(generated, handler)
         monkeypatch.setattr(loader, "model", model)
-        monkeypatch.setattr(loader, "current_model_type", "qwen4")
+        monkeypatch.setattr(loader, "current_model_type", family)
         monkeypatch.setattr(loader, "current_format", "gguf-vision")
         return model
 
     return install
 
 
+@pytest.mark.parametrize("family", ["qwen3.6", "qwen3.8", "qwen4"])
 @pytest.mark.parametrize(
     "generated, think_mode, expected",
     [
@@ -231,17 +235,20 @@ def _gguf(monkeypatch):
         ([10, 11], "auto", ""),
     ],
 )
-def test_qwen4_gguf_reasoning_is_split(gguf, generated, think_mode, expected):
-    """The reasoning never ends up glued to the caption."""
-    gguf(generated)
+def test_gguf_reasoning_is_split(
+    gguf, family, generated, think_mode, expected
+):
+    """The reasoning never ends up in the caption."""
+    gguf(generated, family)
     image = Image.new("RGB", (32, 32))
     text = captioner.generate_caption(image, "p", 0.0, -1, think_mode)
     assert text == expected
 
 
-def test_qwen4_gguf_thinking_switch_follows_the_mode(gguf):
+@pytest.mark.parametrize("family", ["qwen3.6", "qwen3.8", "qwen4"])
+def test_gguf_thinking_switch_follows_the_mode(gguf, family):
     """``off`` goes through the template switch, and is not sticky."""
-    model = gguf([20, 21])
+    model = gguf([20, 21], family)
     arguments = model.chat_handler.extra_template_arguments
     assert captioner.generate_text("p", think_mode="off") == "a cat"
     assert arguments == {"enable_thinking": False}
@@ -259,27 +266,34 @@ def test_other_gguf_families_are_told_not_to_think(gguf, monkeypatch):
     assert not model.chat_handler.extra_template_arguments
 
 
+@pytest.mark.parametrize("family", ["qwen3.6", "qwen3.8", "qwen4"])
 @pytest.mark.parametrize(
-    "generated, think_mode, expected",
+    "prompt, generated, expected",
     [
-        ([10, 11, _CLOSE, 20, 21], "auto", "a cat"),
-        ([10, 11, _CLOSE, 20, 21], "show", "<think>plan it</think>a cat"),
-        ([10, 11], "auto", ""),
-        ([20, 21], "off", "a cat"),
+        ([5, _OPEN], [10, 11, _CLOSE, 20, 21], "a cat"),
+        ([5, _OPEN], [10, 11], ""),
+        # Thinking off closes the block in the prompt; a fine-tune's template
+        # may not open one at all.
+        ([5, _OPEN, _CLOSE], [20, 21], "a cat"),
+        ([5], [20, 21], "a cat"),
     ],
 )
-def test_qwen4_transformers_reasoning_is_split(
-    monkeypatch, generated, think_mode, expected
+def test_transformers_reasoning_is_split(
+    monkeypatch, family, prompt, generated, expected
 ):
     """The transformers path reads the same boundary from the ids."""
     processor = SimpleNamespace(
         batch_decode=lambda batch, **_kwargs: [_words(ids) for ids in batch],
-        tokenizer=SimpleNamespace(convert_tokens_to_ids=lambda _tag: _CLOSE),
+        tokenizer=SimpleNamespace(
+            convert_tokens_to_ids=lambda _tags: [_OPEN, _CLOSE]
+        ),
     )
     monkeypatch.setattr(loader, "processor", processor)
-    monkeypatch.setattr(loader, "current_model_type", "qwen4")
-    raw = captioner._decode_answer(torch.tensor(generated), think_mode)
-    assert captioner._finalize(raw, think_mode) == expected
+    monkeypatch.setattr(loader, "current_model_type", family)
+    raw = captioner._decode_answer(
+        torch.tensor(prompt + generated), torch.tensor(prompt)
+    )
+    assert captioner._finalize(raw, "auto") == expected
 
 
 def test_qwen4_reads_a_clip_as_native_video(monkeypatch):

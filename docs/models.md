@@ -59,7 +59,7 @@ select when captioning or reviewing — you never re-enter parameters.
   top-k filtering; sampling only applies above temperature `0` (greedy).
 - **Thinking** — `Off` suppresses reasoning, `Auto` strips it from the saved
   caption, `On` keeps it. Models with a reasoning mode are asked not to think
-  through their chat template; the others (GGUF other than Qwen4, JoyCaption) are told so
+  through their chat template; the others (GGUF before Qwen3.6, JoyCaption) are told so
   in a system message, and whatever still slips through is stripped.
 - **Context (n_ctx)** — GGUF only, the context window the model is loaded
   with.
