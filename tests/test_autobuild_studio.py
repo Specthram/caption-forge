@@ -1,5 +1,7 @@
 """Unit tests for the Auto-build Studio selection engine."""
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from src import autobuild_studio as studio
@@ -239,3 +241,81 @@ def test_rebalance_penalty_docks_a_crowded_candidate():
     )
     # No picks down yet: the penalty is dormant.
     assert picker._rebalance_penalty(0) == 0.0  # noqa: SLF001
+
+
+def _reference_pick(picker, cands, rows, allow_near_dup):
+    """Return the row a plain loop over the documented rules would pick."""
+    # pylint: disable=protected-access
+    best = None
+    for row in rows:
+        if picker._taken[row]:
+            continue
+        twins = picker._hash_twins.get(cands[row].id, set())
+        is_dup = any(picker._taken[picker._by_id[twin]] for twin in twins) or (
+            picker._has[row]
+            and picker._nearest_cos[row] >= studio.NEAR_DUP_COSINE
+        )
+        if is_dup and not allow_near_dup:
+            continue
+        gain = min(1.0, picker._min_dist[row] / studio.GAIN_CEILING)
+        quality = cands[row].quality
+        grade = (quality or 0.0) / 100.0
+        score = 0.32 * grade + 0.40 * gain + 0.28 * cands[row].subject
+        if picker._n_taken >= studio.REBALANCE_MIN_PICKS:
+            share = float(picker._near[row]) / picker._n_taken
+            score -= 0.85 * max(0.0, share - 0.22)
+        key = (score, quality is not None, quality or 0.0, -cands[row].id)
+        if best is None or key > best[0]:
+            best = (key, row)
+    return None if best is None else best[1]
+
+
+def test_pick_follows_the_documented_rules_over_a_random_pool():
+    """The column-wise pick agrees with a row-by-row reading of the rules.
+
+    Covers unscored and unembedded media, exact ties, hash twins, vector
+    near-duplicates and the rebalance penalty, down to an exhausted pool.
+    """
+    rng = np.random.default_rng(3)
+    centers = rng.normal(size=(6, 8))
+    cands = []
+    vectors = {}
+    for media_id in range(1, 91):
+        if media_id % 9:
+            vector = centers[media_id % 6] + rng.normal(size=8) * 0.35
+            vectors[media_id] = vector / np.linalg.norm(vector)
+        quality = None if media_id % 7 == 0 else float(rng.integers(4) * 20)
+        cands.append(
+            studio.Candidate(
+                id=media_id,
+                name=str(media_id),
+                favorite=False,
+                is_video=False,
+                width=None,
+                height=None,
+                quality=quality,
+                bucket="any",
+                tags=(),
+                subject=float(rng.integers(3)) / 2,
+                signals={},
+                eligible=True,
+                excluded="",
+                has_vector=media_id in vectors,
+            )
+        )
+    corpus = SimpleNamespace(
+        vectors=vectors, hash_twins={1: {2, 3}, 2: {1, 3}, 3: {1, 2}}
+    )
+    picker = studio._Picker(  # pylint: disable=protected-access
+        corpus, cands, active=True, rebal=True
+    )
+    rows = list(range(len(cands)))
+    picked = 0
+    for allow in (False, True):
+        while True:
+            expected = _reference_pick(picker, cands, rows, allow)
+            assert picker.pick(rows, allow_near_dup=allow) == expected
+            if expected is None:
+                break
+            picked += 1
+    assert picked == len(cands)

@@ -1211,7 +1211,7 @@ export interface AutobuildMapPoint {
   id: number;
   name: string;
   xy: [number, number] | null;
-  role: "pick" | "candidate" | "seed";
+  role: "pick" | "seed";
   cluster: number | null;
 }
 
@@ -1229,7 +1229,10 @@ export interface AutobuildStudioPreview {
   map: {
     width: number;
     height: number;
+    /** The picks and the seeds. */
     points: AutobuildMapPoint[];
+    /** Every other media of the pool, as parallel columns. */
+    candidates: { ids: number[]; x: number[]; y: number[] };
     zones: AutobuildZone[];
   };
   /**

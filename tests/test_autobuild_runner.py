@@ -3,6 +3,9 @@
 # pylint: disable=protected-access
 
 import json
+from types import SimpleNamespace
+
+import numpy as np
 
 from server.runners import autobuild as runner
 from src import sqlite_store as store
@@ -242,3 +245,74 @@ def test_upgrade_reason_prefers_subject_then_quality():
     assert runner._upgrade_reason(diverse, 0.7, None) == "adds visual variety"
     neutral = _cand(4, quality=None)
     assert "prefers" in runner._upgrade_reason(neutral, 0.0, None)
+
+
+def test_map_sends_candidates_as_bare_columns():
+    """Picks and seeds are described; the rest of the pool is positions."""
+    corpus = SimpleNamespace(
+        xy={1: (1.0, 2.0), 2: (3.004, 4.0), 3: (5.0, 6.0)}
+    )
+    cands = [_cand(media_id) for media_id in (1, 2, 3, 4)]
+    recipe = Recipe(seed_media_ids=(3,))
+    out = runner._map_points(corpus, cands, [1], recipe, {1: 0})
+    assert [(p["id"], p["role"]) for p in out["points"]] == [
+        (1, "pick"),
+        (3, "seed"),
+    ]
+    # Media 4 has no vector, hence no place on the map.
+    assert out["candidates"] == {"ids": [2], "x": [3.0], "y": [4.0]}
+
+
+def test_media_name_reads_the_display_name(store_db, tmp_path):
+    """A hovered candidate's name is resolved on demand."""
+    media_id = _media(tmp_path, "a.png", b"a")
+    assert runner.media_name(media_id) == "a.png"
+    assert runner.media_name(media_id + 1) is None
+
+
+def _swap_params(media_id, **over):
+    """Return a minimal swap-strip request."""
+    return SimpleNamespace(
+        **{
+            "media_id": media_id,
+            "media_type": "img",
+            "metric": None,
+            "exclude_ids": [],
+            "q": "",
+            **over,
+        }
+    )
+
+
+def test_neighbors_rank_by_cosine_and_read_the_library_once(monkeypatch):
+    """The strip ranks by cosine and keeps its pool until the next Build."""
+    runner._POOL_MEMO.clear()
+    runner._SWAP_MEMO.clear()
+    reads = []
+    pool = [
+        {"id": mid, "name": f"m{mid}", "quality_scores": {}}
+        for mid in range(1, 6)
+    ]
+    angles = {1: 0.0, 2: 0.5, 3: 0.1, 4: 1.0, 5: 0.2}
+
+    def pool_of(_recipe):
+        reads.append(1)
+        return pool
+
+    monkeypatch.setattr(runner, "_pool_of", pool_of)
+    monkeypatch.setattr(
+        runner,
+        "_dinov2_vectors",
+        lambda _ids: {
+            mid: 2 * np.array([np.cos(a), np.sin(a)])
+            for mid, a in angles.items()
+        },
+    )
+    first = runner.neighbors(_swap_params(1))["neighbors"]
+    assert [row["media_id"] for row in first] == [3, 5, 2]
+    assert first[0]["cosine"] == round(float(np.cos(0.1)), 3)
+    second = runner.neighbors(_swap_params(1, exclude_ids=[3]))["neighbors"]
+    assert [row["media_id"] for row in second] == [5, 2, 4]
+    assert runner.neighbors(_swap_params(99)) == {"neighbors": []}
+    assert len(reads) == 1
+    runner._SWAP_MEMO.clear()

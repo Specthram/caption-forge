@@ -2371,6 +2371,16 @@ export function useAutobuildPreview() {
   });
 }
 
+/** The name of a hovered coverage-map candidate, read on demand. */
+export function useAutobuildMediaName(id: number | null) {
+  return useQuery({
+    queryKey: ["autobuild-media-name", id],
+    queryFn: () => api.get<{ name: string }>(`/autobuild/media-name/${id}`),
+    enabled: id != null,
+    staleTime: Infinity,
+  });
+}
+
 /** One staged progress event of a streamed preview (the overlay bar). */
 export interface AutobuildPreviewStage {
   stage: string;
