@@ -319,3 +319,18 @@ def test_pick_follows_the_documented_rules_over_a_random_pool():
                 break
             picked += 1
     assert picked == len(cands)
+
+
+def test_select_reports_the_gain_each_pick_brought():
+    """A pick's gain is its distance to the picks before it, not itself."""
+    vectors = {1: _vec(1, 0), 2: _vec(0, 1), 3: _vec(0.9, 0.436)}
+    pool = [_media(media_id) for media_id in vectors]
+    corpus = _corpus(pool, vectors)
+    recipe = Recipe(size=3, framing_preset="free", min_score=0)
+    cands = studio.prepare(recipe, pool, {}, corpus.vectors, None)
+    picks, meta = studio.select(corpus, cands, recipe)
+    assert picks[:2] == [1, 2]
+    assert meta[1]["gain"] == meta[2]["gain"] == 1.0
+    assert 0 < meta[3]["gain"] < 1.0
+    chips = studio.reasons_for(cands[1], meta, recipe)
+    assert "diversity" in {chip["label"] for chip in chips}

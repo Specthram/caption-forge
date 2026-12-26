@@ -316,6 +316,7 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
         self._near = np.zeros(len(candidates), dtype=np.float32)
         self._taken = np.zeros(len(candidates), dtype=bool)
         self._n_taken = 0
+        self._gain_when_taken = np.zeros(len(candidates))
         # The candidates' own terms, as columns: a pick scores the whole
         # pool at once instead of looping over it.
         self._ids = np.array([cand.id for cand in candidates], dtype=np.int64)
@@ -349,6 +350,10 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
 
     def _mark(self, row: int) -> None:
         """Record a row as picked, for every later pick to account for."""
+        # Read before the fold: a picked media is at distance 0 of itself.
+        self._gain_when_taken[row] = min(
+            1.0, self._min_dist[row] / GAIN_CEILING
+        )
         self._taken[row] = True
         for twin in self._hash_twins.get(int(self._ids[row]), ()):
             if twin in self._by_id:
@@ -377,12 +382,10 @@ class _Picker:  # pylint: disable=too-many-instance-attributes
             return
         self._mark(row)
 
-    def gain(self, media_id: int) -> float:
-        """Return a candidate's current diversity gain, 0-1."""
+    def gain_when_taken(self, media_id: int) -> float:
+        """Return the diversity gain, 0-1, a media brought when picked."""
         row = self._by_id.get(media_id)
-        if row is None:
-            return 0.0
-        return float(min(1.0, self._min_dist[row] / GAIN_CEILING))
+        return 0.0 if row is None else float(self._gain_when_taken[row])
 
     def _near_dups(self, rows: np.ndarray) -> np.ndarray:
         """Return which rows near-duplicate the current selection."""
@@ -501,8 +504,11 @@ def select(corpus, candidates, recipe: Recipe):
     meta: dict = {}
 
     def commit(media_id: int, near_dup: bool) -> None:
-        meta[media_id] = {"gain": picker.gain(media_id), "near_dup": near_dup}
         picker.take(media_id)
+        meta[media_id] = {
+            "gain": picker.gain_when_taken(media_id),
+            "near_dup": near_dup,
+        }
         picks.append(media_id)
 
     for media_id in forced:
