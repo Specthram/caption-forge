@@ -17,6 +17,14 @@ _SKIP_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Speculative-decoding drafts published next to the weights: they carry the
+# model's name but cannot caption on their own.
+_DRAFT_RE = re.compile(r"(?i)^(mtp|dflash)[-_.]")
+
+# One file of a GGUF split in several: ``<name>-00001-of-00003.gguf``.
+# llama.cpp is given the first one and finds the others next to it.
+_SHARD_RE = re.compile(r"(?i)^(.*)-(\d{5})-of-(\d{5})\.gguf$")
+
 _VISION_RULES = [
     # Gemma 4 — its own transformers architecture (Gemma4ForConditional
     # Generation) with native video support. Must come before the gemma3
@@ -71,6 +79,15 @@ _VISION_RULES = [
         "pattern": re.compile(r"(?i)(qwen.?3\.?8)"),
         "type": "qwen3.8",
         "hf_config": "Qwen/Qwen3.8-27B",
+    },
+    # Qwen4 — a unified multimodal MoE (image / text / video) with no "-VL"
+    # repo. Its qwen4_moe architecture resolves through
+    # AutoModelForImageTextToText (safetensors); GGUF goes through the generic
+    # mtmd handler. The pattern leaves out "Qwen-4B" sizes and "Qwen4.x".
+    {
+        "pattern": re.compile(r"(?i)(qwen[-_ ]?4(?![\db]|\.\d))"),
+        "type": "qwen4",
+        "hf_config": "Qwen/Qwen4-35B-A3B",
     },
     # Mistral Small 3.2 (and Pixtral) — a Mistral3ForConditionalGeneration VLM.
     # GGUF loads via llama-cpp's GenericMTMDChatHandler, which reads Mistral's
@@ -128,6 +145,30 @@ def _size_tokens(filename: str) -> set:
     }
 
 
+def is_loadable_gguf(name: str) -> bool:
+    """Return whether a GGUF is one to load: no draft, no later shard.
+
+    ``name`` may carry the sub-folder it has in a Hugging Face repo.
+    """
+    basename = name.rsplit("/", 1)[-1]
+    shard = _SHARD_RE.match(basename)
+    if shard is not None and int(shard.group(2)) != 1:
+        return False
+    return _DRAFT_RE.match(basename) is None
+
+
+def gguf_shards(name: str) -> list[str]:
+    """Return every file of the GGUF whose first (or only) file is ``name``."""
+    shard = _SHARD_RE.match(name)
+    if shard is None:
+        return [name]
+    stem, total = shard.group(1), shard.group(3)
+    return [
+        f"{stem}-{index:05d}-of-{total}.gguf"
+        for index in range(1, int(total) + 1)
+    ]
+
+
 def detect_model(filename: str) -> dict | None:
     """Return model metadata for a weight filename, or None if not a VLM.
 
@@ -137,7 +178,7 @@ def detect_model(filename: str) -> dict | None:
     """
     stem = filename.lower()
 
-    if _SKIP_PATTERNS.search(stem):
+    if _SKIP_PATTERNS.search(stem) or not is_loadable_gguf(filename):
         return None
 
     if filename.endswith(".safetensors"):

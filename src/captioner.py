@@ -242,6 +242,76 @@ def _thinking_off(think_mode: str) -> bool:
     return think_mode == "off"
 
 
+# Families whose chat template ends the prompt on ``<think>`` and whose
+# ``</think>`` is a control token, which decoding drops: the reasoning would
+# come out glued to the answer. The boundary is read from the token ids.
+_CONTROL_THINK_FAMILIES = ("qwen4",)
+
+
+def _hides_thinking(think_mode: str) -> bool:
+    """Return whether decoding the loaded model loses its think tags."""
+    return (
+        loader.current_model_type in _CONTROL_THINK_FAMILIES
+        and not _thinking_off(think_mode)
+    )
+
+
+def _last_index(ids: list, token_id: int) -> int:
+    """Return the position of the last ``token_id`` in ``ids``, or -1."""
+    return next(
+        (i for i in range(len(ids) - 1, -1, -1) if ids[i] == token_id), -1
+    )
+
+
+def _decode_answer(ids, think_mode: str) -> str:
+    """Decode generated ids (transformers), think tags restored if lost.
+
+    Reasoning cut off by the token budget has no closing tag: it keeps a
+    dangling ``<think>``, which :func:`_strip_reasoning` drops.
+    """
+
+    def decode(part) -> str:
+        return loader.processor.batch_decode(
+            [part],
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )[0]
+
+    if not _hides_thinking(think_mode):
+        return decode(ids)
+    ids = ids.tolist()
+    close_id = loader.processor.tokenizer.convert_tokens_to_ids("</think>")
+    end = _last_index(ids, close_id)
+    if end < 0:
+        return f"<think>{decode(ids)}"
+    return f"<think>{decode(ids[:end])}</think>{decode(ids[end + 1:])}"
+
+
+def _restore_gguf_thinking(text: str, think_mode: str) -> str:
+    """Put back the think tags llama-cpp dropped from a completion.
+
+    The evaluated ids (prompt, then answer) are still on the model: the
+    reasoning is what lies between the last ``<think>`` and ``</think>``.
+    """
+    if not text or not _hides_thinking(think_mode):
+        return text
+    model = loader.model
+    open_id, close_id = (
+        model.tokenize(tag, add_bos=False, special=True)[0]
+        for tag in (b"<think>", b"</think>")
+    )
+    ids = [int(token) for token in model.input_ids[: model.n_tokens]]
+    start = _last_index(ids, open_id)
+    if start < 0:
+        return text
+    generated = ids[start + 1 :]
+    end = _last_index(generated, close_id)
+    if end < 0:
+        return f"<think>{text}"
+    reasoning = model.detokenize(generated[:end]).decode("utf-8", "ignore")
+    return f"<think>{reasoning}</think>{text.removeprefix(reasoning)}"
+
+
 def _image_to_data_uri(image: Image.Image) -> str:
     """Encode an image as a base64 ``data:image/jpeg`` URI."""
     buf = io.BytesIO()
@@ -254,7 +324,7 @@ def _image_to_data_uri(image: Image.Image) -> str:
 
 
 # Backends whose chat template has no ``enable_thinking`` switch — every GGUF
-# (llama-cpp never sees the flag) and JoyCaption's LLaVA template, which
+# but Qwen4 (llama-cpp never sees it) and JoyCaption's LLaVA template, which
 # silently ignores it. There the only way to stop a model reasoning out loud
 # is to tell it so, which is what ``think_mode == "off"`` now does; whatever
 # still slips through is stripped by :func:`_strip_reasoning` as before.
@@ -270,6 +340,26 @@ def _no_reasoning(think_mode: str) -> list[dict]:
     if not _thinking_off(think_mode):
         return []
     return [{"role": "system", "content": NO_REASONING_SYSTEM}]
+
+
+def _gguf_system(think_mode: str) -> list[dict]:
+    """Return the system message a GGUF chat needs to suppress reasoning.
+
+    Empty for a family whose template has a real switch: it is set on the
+    chat handler instead, which passes it on to the template.
+    """
+    if loader.current_model_type not in _CONTROL_THINK_FAMILIES:
+        return _no_reasoning(think_mode)
+    arguments = getattr(
+        getattr(loader.model, "chat_handler", None),
+        "extra_template_arguments",
+        None,
+    )
+    if arguments is None:
+        return _no_reasoning(think_mode)
+    arguments.pop("enable_thinking", None)
+    arguments.update(_chat_template_kwargs(think_mode))
+    return []
 
 
 def _chat_template_kwargs(think_mode: str) -> dict:
@@ -356,13 +446,8 @@ def _run_transformers(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    generated = [
-        out[len(ins) :] for ins, out in zip(inputs.input_ids, generated)
-    ]
-    decoded = loader.processor.batch_decode(
-        generated, skip_special_tokens=True, clean_up_tokenization_spaces=False
-    )[0]
-    return _finalize(decoded, think_mode)
+    answer = generated[0][len(inputs.input_ids[0]) :]
+    return _finalize(_decode_answer(answer, think_mode), think_mode)
 
 
 def _caption_transformers(
@@ -406,13 +491,8 @@ def _run_transformers_text(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    generated = [
-        out[len(ins) :] for ins, out in zip(inputs.input_ids, generated)
-    ]
-    decoded = loader.processor.batch_decode(
-        generated, skip_special_tokens=True, clean_up_tokenization_spaces=False
-    )[0]
-    return _finalize(decoded, think_mode)
+    answer = generated[0][len(inputs.input_ids[0]) :]
+    return _finalize(_decode_answer(answer, think_mode), think_mode)
 
 
 def _run_gguf_text_chat(
@@ -425,14 +505,15 @@ def _run_gguf_text_chat(
     :func:`_run_gguf_vision`, with a plain-text message and no image part.
     """
     out = loader.model.create_chat_completion(
-        messages=_no_reasoning(think_mode)
+        messages=_gguf_system(think_mode)
         + [{"role": "user", "content": prompt}],
         max_tokens=_budget(MAX_NEW_TOKENS_GGUF),
         temperature=temperature if temperature > 0.0 else 0.7,
         seed=int(seed) if seed != -1 else None,
         **_gguf_sampling(),
     )
-    return _finalize(out["choices"][0]["message"]["content"], think_mode)
+    text = out["choices"][0]["message"]["content"]
+    return _finalize(_restore_gguf_thinking(text, think_mode), think_mode)
 
 
 def _run_transformers_video(
@@ -443,7 +524,7 @@ def _run_transformers_video(
     seed: int,
     think_mode: str,
 ) -> str:
-    """Run native video generation (Qwen3-VL / Qwen2.5-VL / Gemma 4).
+    """Run native video generation (Qwen-VL / Qwen4 / Gemma 4).
 
     The pre-sampled frames are handed to the processor as a single video so it
     inserts the trained timestamp tokens (``do_sample_frames`` off — sampling
@@ -487,13 +568,8 @@ def _run_transformers_video(
         torch.manual_seed(int(seed))
 
     generated = loader.model.generate(**inputs, **kwargs)
-    trimmed = [
-        out[len(ins) :] for ins, out in zip(inputs.input_ids, generated)
-    ]
-    decoded = loader.processor.batch_decode(
-        trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
-    )[0]
-    return _finalize(decoded, think_mode)
+    answer = generated[0][len(inputs.input_ids[0]) :]
+    return _finalize(_decode_answer(answer, think_mode), think_mode)
 
 
 def _caption_video_transformers(
@@ -525,14 +601,15 @@ def _run_gguf_vision(
 ) -> str:
     """Run GGUF vision generation for one user message (image(s) + text)."""
     out = loader.model.create_chat_completion(
-        messages=_no_reasoning(think_mode)
+        messages=_gguf_system(think_mode)
         + [{"role": "user", "content": content}],
         max_tokens=_budget(MAX_NEW_TOKENS_GGUF),
         temperature=temperature if temperature > 0.0 else 0.7,
         seed=int(seed) if seed != -1 else None,
         **_gguf_sampling(),
     )
-    return _finalize(out["choices"][0]["message"]["content"], think_mode)
+    text = out["choices"][0]["message"]["content"]
+    return _finalize(_restore_gguf_thinking(text, think_mode), think_mode)
 
 
 def _caption_gguf_vision(
@@ -645,6 +722,7 @@ def _caption_gguf_text(
         if isinstance(output, dict)
         else str(output)
     )
+    response = _restore_gguf_thinking(response, think_mode)
     return _finalize(response.replace("<end_of_turn>", ""), think_mode)
 
 
@@ -665,6 +743,7 @@ _TRANSFORMERS_BY_FAMILY = {
     "mistral3": _caption_transformers,
     "qwen3.6": _caption_transformers,
     "qwen3.8": _caption_transformers,
+    "qwen4": _caption_transformers,
 }
 
 
@@ -791,7 +870,7 @@ def generate_text(
 # Native-video families: their transformers processor accepts a real video and
 # inserts the timestamp tokens the model was trained on. Every other family
 # (Gemma 3 / 3n, all GGUF) reads the sampled frames as still images instead.
-_NATIVE_VIDEO_FAMILIES = ("qwen3", "qwen2.5", "gemma4")
+_NATIVE_VIDEO_FAMILIES = ("qwen3", "qwen2.5", "qwen4", "gemma4")
 
 # The sentence closing a clip's preamble, right before the caller's prompt.
 # Captioning asks for a description; the Review sub-tab's judge asks for its

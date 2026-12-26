@@ -249,6 +249,7 @@ class TestProfilesApi:
             "qwen3",
             "qwen3.6",
             "qwen3.8",
+            "qwen4",
             "gemma4",
             "llava",
             "text",

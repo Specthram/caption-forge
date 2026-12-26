@@ -1,6 +1,8 @@
 """Tests for :mod:`src.model_registry` filename-based detection."""
 
-from src.model_registry import detect_model, find_mmproj
+import pytest
+
+from src.model_registry import detect_model, find_mmproj, gguf_shards
 
 
 class TestDetectModel:
@@ -225,3 +227,54 @@ class TestFindMmproj:
             find_mmproj(model, files, model_family="gemma4")
             == "mmproj-fp16-gemma-4-E4B-it-abliterated-Q8_0.gguf"
         )
+
+
+class TestQwen4:
+    """Qwen4 names, and the files published next to its weights."""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Qwen4-35B-A3B-Q4_K_M.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            "qwen_4-35b-a3b.safetensors",
+        ],
+    )
+    def test_detected(self, name):
+        """Both formats map to the family and its config repo."""
+        meta = detect_model(name)
+        assert meta["type"] == "qwen4"
+        assert meta["hf_config"] == "Qwen/Qwen4-35B-A3B"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "Qwen-4B.gguf",
+            "Qwen4.5-27B.gguf",
+            "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+            "dflash-Qwen4-35B-A3B-Q8_0.gguf",
+            "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        ],
+    )
+    def test_ignored(self, name):
+        """Other models, drafts and later shards are not Qwen4 weights."""
+        assert detect_model(name) is None
+
+    def test_older_qwen_keep_their_family(self):
+        """A size or version holding a 4 is not mistaken for Qwen4."""
+        assert detect_model("Qwen3-VL-4B-Instruct.gguf")["type"] == "qwen3"
+        assert detect_model("Qwen3.6-27B-Q4_K_M.gguf")["type"] == "qwen3.6"
+
+    def test_projector_is_paired(self):
+        """The first shard finds the projector of its own family."""
+        name = "Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"
+        files = [name, "mmproj-Qwen4-35B-A3B-Q8_0.gguf", "mmproj-gemma-3.gguf"]
+        assert find_mmproj(name, files, "qwen4") == files[1]
+
+    def test_shards(self):
+        """A split GGUF lists all its files; a single one lists itself."""
+        assert gguf_shards("Q4/m-00001-of-00002.gguf") == [
+            "Q4/m-00001-of-00002.gguf",
+            "Q4/m-00002-of-00002.gguf",
+        ]
+        assert gguf_shards("m.gguf") == ["m.gguf"]

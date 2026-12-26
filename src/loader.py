@@ -31,7 +31,7 @@ from transformers import (
     AutoTokenizer,
 )
 
-from src import hf_assets
+from src import hf_assets, model_registry
 from src.constants import CONFIG_CACHE_DIR
 from src.settings import get_device, get_gguf_n_ctx
 
@@ -94,12 +94,13 @@ if LLAMA_CPP_AVAILABLE:
         "gemma3n": "Gemma3ChatHandler",
         "gemma4": "Gemma4ChatHandler",
         "llava": "Llava16ChatHandler",
-        # Mistral Small 3.2 / Pixtral, Qwen3.6 and Qwen3.8: the generic mtmd
-        # handler reads the model's chat template straight from the GGUF
+        # Mistral Small 3.2 / Pixtral, Qwen3.6, Qwen3.8 and Qwen4: the generic
+        # mtmd handler reads the model's chat template straight from the GGUF
         # metadata.
         "mistral3": "GenericMTMDChatHandler",
         "qwen3.6": "GenericMTMDChatHandler",
         "qwen3.8": "GenericMTMDChatHandler",
+        "qwen4": "GenericMTMDChatHandler",
     }
     _GGUF_VISION_HANDLERS = {
         fam: getattr(_lcf, name)
@@ -188,6 +189,45 @@ def _ensure_hf_config(hf_config_id: str) -> Path:
     return config_src
 
 
+# Families whose own repo only ships a processor written as custom code, mapped
+# to a repo serving the same one through the classes built into transformers.
+_PROCESSOR_REPOS = {"qwen4": "huggingface/Qwen4-35B-A3B-processor"}
+
+_PROCESSOR_FILES = (
+    "processor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+)
+
+
+def _processor_source(model_type: str, model_dir: str) -> str:
+    """Return the folder a family's processor is loaded from.
+
+    That is ``model_dir``, the model's own folder, unless the family is in
+    :data:`_PROCESSOR_REPOS`: its files are then kept in ``hf_config/`` and
+    fetched there when missing.
+    """
+    repo = _PROCESSOR_REPOS.get(model_type)
+    if repo is None:
+        return model_dir
+    folder = hf_assets.hf_config_dir(repo)
+    if all((folder / name).exists() for name in _PROCESSOR_FILES):
+        return str(folder)
+    if not HF_HUB_AVAILABLE:
+        raise ImportError(
+            f"huggingface-hub is required to fetch the processor ({repo!r}); "
+            f"install it, or place its files in '{folder}'."
+        )
+    folder.mkdir(parents=True, exist_ok=True)
+    snapshot_download(
+        repo_id=repo,
+        local_dir=str(folder),
+        ignore_patterns=list(hf_assets.WEIGHT_IGNORE_PATTERNS),
+    )
+    return str(folder)
+
+
 def _prepare_model_dir(hf_config_id: str, local_weights: Path) -> Path:
     """Assemble a load dir: the HF config/processor + the local weights.
 
@@ -240,7 +280,7 @@ def _load_local(
     # by _prepare_model_dir), so transformers must not reach the network here.
     use_fast = model_type == "llava"
     processor = AutoProcessor.from_pretrained(
-        str(model_dir),
+        _processor_source(model_type, str(model_dir)),
         trust_remote_code=trust_remote_code,
         use_fast=use_fast,
         local_files_only=True,
@@ -511,7 +551,7 @@ def _load_hf_safetensors(
 
     use_fast = model_type == "llava"
     processor = AutoProcessor.from_pretrained(
-        local_dir,
+        _processor_source(model_type, local_dir),
         trust_remote_code=trust_remote_code,
         use_fast=use_fast,
         local_files_only=True,
@@ -534,7 +574,8 @@ def _load_hf_gguf(
     """Download the gguf weights (+ mmproj) of a repo and load via llama-cpp.
 
     Picks the preferred quant from the repo's gguf files and, when present, a
-    matching ``mmproj-*.gguf`` (vision); otherwise loads text-only.
+    matching ``mmproj-*.gguf`` (vision); otherwise loads text-only. A split
+    quant is downloaded whole and loaded from its first file.
     """
     if not HF_HUB_AVAILABLE:
         raise ImportError(
@@ -545,10 +586,15 @@ def _load_hf_gguf(
 
     ggufs = [n for n in _hf_sizes(repo) if n.lower().endswith(".gguf")]
     mmprojs = [n for n in ggufs if "mmproj" in n.lower()]
-    weights = [n for n in ggufs if "mmproj" not in n.lower()]
+    weights = [
+        n
+        for n in ggufs
+        if "mmproj" not in n.lower() and model_registry.is_loadable_gguf(n)
+    ]
     if not weights:
         raise ValueError(f"No .gguf weights found in the repo {repo!r}.")
-    wanted = [_pick_gguf(weights)] + ([_pick_gguf(mmprojs)] if mmprojs else [])
+    shards = model_registry.gguf_shards(_pick_gguf(weights))
+    wanted = shards + ([_pick_gguf(mmprojs)] if mmprojs else [])
 
     on_step = _hf_gguf_report(on_bytes, repo, wanted)
     tqdm_class = _progress_tqdm(on_step)
@@ -558,8 +604,10 @@ def _load_hf_gguf(
     ]
 
     weight_path = Path(paths[0])
-    if len(paths) > 1:
-        _load_gguf_vision(weight_path, Path(paths[1]), model_type, n_ctx=n_ctx)
+    if mmprojs:
+        _load_gguf_vision(
+            weight_path, Path(paths[-1]), model_type, n_ctx=n_ctx
+        )
     else:
         _load_gguf_text(str(weight_path), repo, model_type, n_ctx=n_ctx)
 

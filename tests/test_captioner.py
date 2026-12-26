@@ -4,6 +4,14 @@ Importing :mod:`src.captioner` pulls in torch and OpenCV, so these tests are
 heavier than the rest of the suite but exercise the output-cleaning logic.
 """
 
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+
+from src import captioner, loader
 from src.captioner import (
     DEFAULT_TOP_K,
     DEFAULT_TOP_P,
@@ -159,3 +167,127 @@ def test_sampling_override_is_installed_and_restored():
     finally:
         _restore_sampling(previous)
     assert _gguf_sampling()["top_k"] == DEFAULT_TOP_K
+
+
+# --- Qwen4: think tags are control tokens, lost when decoding ---
+
+_OPEN, _CLOSE = 1, 2
+_WORDS = {10: "plan", 11: " it", 20: "a", 21: " cat"}
+
+
+def _words(ids) -> str:
+    """Decode fake ids, dropping the control tokens like a tokenizer does."""
+    return "".join(_WORDS.get(int(token), "") for token in ids)
+
+
+class _FakeLlama:
+    """A llama-cpp model answering ``generated`` to any chat."""
+
+    def __init__(self, generated, handler):
+        self.input_ids = np.array([5, _OPEN, *generated], dtype=np.intc)
+        self.n_tokens = len(self.input_ids)
+        self.generated = generated
+        self.chat_handler = handler
+        self.messages = None
+
+    def tokenize(self, text, add_bos, special):
+        """Return the id of a think tag."""
+        assert special and not add_bos
+        return [{b"<think>": _OPEN, b"</think>": _CLOSE}[text]]
+
+    def detokenize(self, tokens):
+        """Decode ids to bytes."""
+        return _words(tokens).encode()
+
+    def create_chat_completion(self, messages, **_kwargs):
+        """Return the canned answer, its think tags dropped."""
+        self.messages = messages
+        content = _words(self.generated)
+        return {"choices": [{"message": {"content": content}}]}
+
+
+@pytest.fixture(name="gguf")
+def _gguf(monkeypatch):
+    """Install a fake Qwen4 GGUF; return a factory taking its answer ids."""
+
+    def install(generated):
+        handler = SimpleNamespace(extra_template_arguments={})
+        model = _FakeLlama(generated, handler)
+        monkeypatch.setattr(loader, "model", model)
+        monkeypatch.setattr(loader, "current_model_type", "qwen4")
+        monkeypatch.setattr(loader, "current_format", "gguf-vision")
+        return model
+
+    return install
+
+
+@pytest.mark.parametrize(
+    "generated, think_mode, expected",
+    [
+        ([10, 11, _CLOSE, 20, 21], "auto", "a cat"),
+        ([10, 11, _CLOSE, 20, 21], "show", "<think>plan it</think>a cat"),
+        ([_CLOSE, 20, 21], "auto", "a cat"),
+        # Cut off while still reasoning: there is no caption to keep.
+        ([10, 11], "auto", ""),
+    ],
+)
+def test_qwen4_gguf_reasoning_is_split(gguf, generated, think_mode, expected):
+    """The reasoning never ends up glued to the caption."""
+    gguf(generated)
+    image = Image.new("RGB", (32, 32))
+    text = captioner.generate_caption(image, "p", 0.0, -1, think_mode)
+    assert text == expected
+
+
+def test_qwen4_gguf_thinking_switch_follows_the_mode(gguf):
+    """``off`` goes through the template switch, and is not sticky."""
+    model = gguf([20, 21])
+    arguments = model.chat_handler.extra_template_arguments
+    assert captioner.generate_text("p", think_mode="off") == "a cat"
+    assert arguments == {"enable_thinking": False}
+    assert [m["role"] for m in model.messages] == ["user"]
+    captioner.generate_text("p", think_mode="auto")
+    assert not arguments
+
+
+def test_other_gguf_families_are_told_not_to_think(gguf, monkeypatch):
+    """The other families keep the system message and an unread answer."""
+    model = gguf([20, 21])
+    monkeypatch.setattr(loader, "current_model_type", "qwen3")
+    assert captioner.generate_text("p", think_mode="off") == "a cat"
+    assert model.messages[0]["content"] == NO_REASONING_SYSTEM
+    assert not model.chat_handler.extra_template_arguments
+
+
+@pytest.mark.parametrize(
+    "generated, think_mode, expected",
+    [
+        ([10, 11, _CLOSE, 20, 21], "auto", "a cat"),
+        ([10, 11, _CLOSE, 20, 21], "show", "<think>plan it</think>a cat"),
+        ([10, 11], "auto", ""),
+        ([20, 21], "off", "a cat"),
+    ],
+)
+def test_qwen4_transformers_reasoning_is_split(
+    monkeypatch, generated, think_mode, expected
+):
+    """The transformers path reads the same boundary from the ids."""
+    processor = SimpleNamespace(
+        batch_decode=lambda batch, **_kwargs: [_words(ids) for ids in batch],
+        tokenizer=SimpleNamespace(convert_tokens_to_ids=lambda _tag: _CLOSE),
+    )
+    monkeypatch.setattr(loader, "processor", processor)
+    monkeypatch.setattr(loader, "current_model_type", "qwen4")
+    raw = captioner._decode_answer(torch.tensor(generated), think_mode)
+    assert captioner._finalize(raw, think_mode) == expected
+
+
+def test_qwen4_reads_a_clip_as_native_video(monkeypatch):
+    """A clip goes to the native video path, not to still frames."""
+    monkeypatch.setattr(loader, "current_model_type", "qwen4")
+    monkeypatch.setattr(loader, "current_format", "transformers")
+    monkeypatch.setattr(
+        captioner, "_caption_video_native", lambda *_args: "native"
+    )
+    text = captioner.generate_captions_for_video("clip.mp4", "p", 0.0, -1)
+    assert text == "native"

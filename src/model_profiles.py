@@ -46,6 +46,7 @@ FAMILIES = (
     {"key": "qwen3", "label": "Qwen3-VL", "think": True, "manual": True},
     {"key": "qwen3.6", "label": "Qwen3.6", "think": True, "manual": True},
     {"key": "qwen3.8", "label": "Qwen3.8", "think": True, "manual": True},
+    {"key": "qwen4", "label": "Qwen4", "think": True, "manual": True},
     {"key": "gemma3", "label": "Gemma 3", "think": True, "manual": True},
     {"key": "gemma3n", "label": "Gemma 3n", "think": False, "manual": True},
     {"key": "gemma4", "label": "Gemma 4", "think": True, "manual": True},
