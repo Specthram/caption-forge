@@ -637,6 +637,16 @@ def audio_window(anchor: float, source_fps: float, duration: float) -> tuple:
     return max(0.0, start), max(0.0, start) + duration
 
 
+def _scale_filter(width: int, height: int) -> str:
+    """Return the ffmpeg filter resizing a video to exactly these pixels.
+
+    ``scale`` alone keeps the *display* ratio: rounding a side leaves pixels
+    that are not quite square (640:639), and a player — or :func:`probe` —
+    then reads 427x240 off a 426x240 file. ``setsar=1`` squares them.
+    """
+    return f"scale={width}:{height}:flags=lanczos,setsar=1"
+
+
 def render_argv(
     source_path,
     dest,
@@ -681,7 +691,7 @@ def render_argv(
         right - left, bottom - top, int(spec.get("short_side") or 0)
     )
     if out_size != (right - left, bottom - top):
-        filters.append(f"scale={out_size[0]}:{out_size[1]}:flags=lanczos")
+        filters.append(_scale_filter(*out_size))
     return _argv(
         source_path,
         dest,
@@ -766,7 +776,6 @@ def transcode_argv(source_path, dest, size) -> list:
     against the same downscale-only rule images follow. Lossless, for the same
     reason a crop is: the deploy folder feeds a trainer, not a player.
     """
-    out_w, out_h = size
     return [
         binary("ffmpeg") or "ffmpeg",
         "-hide_banner",
@@ -775,7 +784,7 @@ def transcode_argv(source_path, dest, size) -> list:
         "-i",
         str(source_path),
         "-vf",
-        f"scale={out_w}:{out_h}:flags=lanczos",
+        _scale_filter(*size),
         "-c:v",
         "libx264",
         "-crf",
